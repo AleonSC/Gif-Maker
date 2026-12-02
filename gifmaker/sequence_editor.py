@@ -711,9 +711,11 @@ class SequenceEditor(tk.Toplevel):
         dst = filedialog.asksaveasfilename(
             parent=self, title="Save video as", defaultextension=".mp4",
             initialfile=f"{os.path.splitext(first.name)[0]}_timeline.mp4",
-            initialdir=os.path.dirname(first.path), filetypes=[("MP4 video", "*.mp4")])
+            initialdir=theme.save_folder("video", os.path.dirname(first.path)),
+            filetypes=[("MP4 video", "*.mp4")])
         if not dst:
             return
+        theme.remember_save_folder("video", dst)
         key = os.path.normcase(os.path.abspath(dst))
         if any(os.path.normcase(os.path.abspath(c.path)) == key for c in self.clips):
             messagebox.showerror("Timeline edit", "Choose a different file name: that's one "
