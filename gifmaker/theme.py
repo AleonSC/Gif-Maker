@@ -245,6 +245,18 @@ def save_setting(name, value):
         pass
 
 
+def save_folder(kind, fallback):
+    """The folder a "kind" of file (snapshot, animation, video) was last saved in,
+    so each kind opens its own save window where it was saved last time."""
+    folder = load_setting(f"save_folder_{kind}", "")
+    return folder if isinstance(folder, str) and os.path.isdir(folder) else fallback
+
+
+def remember_save_folder(kind, path):
+    if path:
+        save_setting(f"save_folder_{kind}", os.path.dirname(os.path.abspath(path)))
+
+
 def load_dark_setting():
     return bool(load_setting("dark", system_prefers_dark()))
 
