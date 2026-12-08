@@ -198,8 +198,8 @@ class SettingsWindow(tk.Toplevel):
                          tip="Frames per second. 30 is smooth; 60 for games and fast motion "
                              "(bigger files).")
         sound = self._check(p, "Record the computer's sound", self.rec_sound,
-                            "What plays through your speakers or headphones (not the "
-                            "microphone)")
+                            "What plays through your speakers or headphones. The microphone "
+                            "is chosen in the Record screen window.")
         no_sound = screen_recorder.sound_available()
         if no_sound:
             sound.config(state="disabled")

@@ -30,6 +30,7 @@ FPS_CHOICES = (15, 24, 30, 60)
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 _START = re.compile(r"Duration: N/A, start: (\d+\.\d+)")
 _HOLE = "#ff00fe"  # the see-through colour of the area picker
+_DEFAULT_MIC = "Default microphone"
 
 
 # ------------------------------------------------------------- screens
@@ -116,21 +117,64 @@ def sound_available():
         p.terminate()
 
 
+def _wasapi_inputs(p):
+    """(default index, [(index, name), ...]) of the microphones (WASAPI inputs)."""
+    import pyaudiowpatch as pa
+
+    api = p.get_host_api_info_by_type(pa.paWASAPI)
+    found = []
+    for i in range(p.get_device_count()):
+        d = p.get_device_info_by_index(i)
+        if (d["hostApi"] == api["index"] and d["maxInputChannels"] > 0
+                and not d.get("isLoopbackDevice")):
+            found.append((d["index"], d["name"]))
+    return api.get("defaultInputDevice", -1), found
+
+
+def microphones():
+    """The names of the microphones that can be recorded ([] if none or not on Windows)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import pyaudiowpatch as pa
+
+        p = pa.PyAudio()
+    except Exception:
+        return []
+    try:
+        return [name for _, name in _wasapi_inputs(p)[1]]
+    except (OSError, LookupError):
+        return []
+    finally:
+        p.terminate()
+
+
 class LoopbackSound:
-    """Records what the computer plays (the default speakers) to a WAV file.
+    """Records what the computer plays (the default speakers), or with mic set a
+    microphone (its name, or "" for the default one), to a WAV file.
 
     Windows sends nothing while nothing plays, so silence is filled in from the clock
     to keep the sound in step with the picture."""
 
-    def __init__(self, path):
+    def __init__(self, path, mic=None):
         import pyaudiowpatch as pa
 
         self.pa_module = pa
         self.pa = pa.PyAudio()
         try:
-            device = self.pa.get_default_wasapi_loopback()
+            if mic is None:
+                device = self.pa.get_default_wasapi_loopback()
+            else:
+                default, found = _wasapi_inputs(self.pa)
+                index = next((i for i, name in found if name == mic), None)
+                if index is None:
+                    index = default if default is not None and default >= 0 else \
+                        (found[0][0] if found else None)
+                if index is None:
+                    raise OSError("no microphone found")
+                device = self.pa.get_device_info_by_index(index)
             self.rate = int(device["defaultSampleRate"])
-            self.channels = max(1, int(device["maxInputChannels"]))
+            self.channels = max(1, min(2, int(device["maxInputChannels"])))
             self.wav = wave.open(path, "wb")
             self.wav.setnchannels(self.channels)
             self.wav.setsampwidth(2)
@@ -257,14 +301,20 @@ class Recording:
     """One recording: start() it, then stop() (or cancel()). on_done(path, error) runs
     on the Tk thread once the video is saved (path None if cancelled or failed)."""
 
-    def __init__(self, ffmpeg, area, fps, mouse, sound, out_path, on_done):
+    def __init__(self, ffmpeg, area, fps, mouse, sound, out_path, on_done, mic=None):
+        """sound: record the computer's sound. mic: None for no microphone, else its
+        name ("" for the default one). Both are mixed into the video's sound."""
         self.ffmpeg, self.area, self.fps, self.mouse = ffmpeg, area, fps, mouse
         self.want_sound, self.out_path, self.on_done = sound, out_path, on_done
+        self.want_mic = mic
         self.temp = tempfile.mkdtemp(prefix="gifmaker-rec-")
         self.video = os.path.join(self.temp, "picture.mkv")
         self.wav = os.path.join(self.temp, "sound.wav")
+        self.mic_wav = os.path.join(self.temp, "mic.wav")
         self.sound = None
         self.sound_error = None
+        self.mic = None
+        self.mic_error = None
         self.proc = None
         self.video_start = None  # wall clock of the first frame
         self.launched = None
@@ -281,6 +331,12 @@ class Recording:
                 self.sound.start()
             except Exception as e:  # recording without sound beats not recording
                 self.sound, self.sound_error = None, str(e) or e.__class__.__name__
+        if self.want_mic is not None:
+            try:
+                self.mic = LoopbackSound(self.mic_wav, mic=self.want_mic)
+                self.mic.start()
+            except Exception as e:
+                self.mic, self.mic_error = None, str(e) or e.__class__.__name__
         cmd = [self.ffmpeg, "-hide_banner", "-y", "-thread_queue_size", "512",
                *grab_input(self.area, self.fps, self.mouse),
                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
@@ -290,8 +346,7 @@ class Recording:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
         except OSError:
-            if self.sound:
-                self.sound.stop()
+            self._stop_sound()
             raise
         self.started = time.monotonic()
         threading.Thread(target=self._read_log, daemon=True).start()
@@ -336,9 +391,13 @@ class Recording:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        if self.sound:
-            self.sound.stop()
+        self._stop_sound()
         self._clean()
+
+    def _stop_sound(self):
+        for s in (self.sound, self.mic):
+            if s:
+                s.stop()
 
     def _stop(self):
         try:
@@ -353,8 +412,7 @@ class Recording:
 
     def _finish(self):
         self.finished = True
-        if self.sound:
-            self.sound.stop()
+        self._stop_sound()
         error, path = None, None
         if self.cancelled:
             pass
@@ -374,19 +432,29 @@ class Recording:
         """Put the picture (and sound, lined up) into the final mp4."""
         os.makedirs(os.path.dirname(self.out_path), exist_ok=True)
         cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", self.video]
-        has_sound = self.sound is not None and self.sound.written > 0
-        if has_sound:
+        tracks = [(s, wav) for s, wav in ((self.sound, self.wav), (self.mic, self.mic_wav))
+                  if s is not None and s.written > 0]
+        if tracks:
             start = self.video_start or (self.launched + 0.3)
-            offset = start - self.sound.started_at  # how much sound came before frame one
-            if offset >= 0:
-                cmd += ["-ss", f"{offset:.3f}", "-i", self.wav]
-            else:
-                cmd += ["-itsoffset", f"{-offset:.3f}", "-i", self.wav]
+            for sound, wav in tracks:
+                offset = start - sound.started_at  # how much sound came before frame one
+                if offset >= 0:
+                    cmd += ["-ss", f"{offset:.3f}", "-i", wav]
+                else:
+                    cmd += ["-itsoffset", f"{-offset:.3f}", "-i", wav]
             # padded with silence, then cut to the picture's length (-shortest
             # never ends with apad while the picture is only copied)
             length = ff.probe(self.ffmpeg, self.video).duration
-            cmd += ["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", "apad",
-                    "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-t", f"{length:.3f}"]
+            if len(tracks) == 1:
+                cmd += ["-map", "0:v", "-map", "1:a", "-af", "apad"]
+            else:  # the computer's sound and the microphone, mixed at full volume
+                cmd += ["-filter_complex",
+                        "[1:a]aresample=48000,aformat=channel_layouts=stereo[g];"
+                        "[2:a]aresample=48000,aformat=channel_layouts=stereo[m];"
+                        "[g][m]amix=inputs=2:duration=longest:normalize=0,apad[a]",
+                        "-map", "0:v", "-map", "[a]"]
+            cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                    "-t", f"{length:.3f}"]
         else:
             cmd += ["-c", "copy"]
         cmd += ["-movflags", "+faststart", self.out_path]
@@ -396,7 +464,7 @@ class Recording:
                           f"ffmpeg stopped (code {result.returncode})")
 
     def _clean(self):
-        for name in (self.video, self.wav):
+        for name in (self.video, self.wav, self.mic_wav):
             try:
                 os.remove(name)
             except OSError:
@@ -621,7 +689,10 @@ class RecorderWindow(tk.Toplevel):
         self.sound = tk.BooleanVar()
         self.hide_app = tk.BooleanVar()
         self.folder = tk.StringVar()
+        self.mic = tk.BooleanVar()
+        self.mic_device = tk.StringVar()
         self.no_sound = sound_available()
+        self.mics = microphones()
         self._load_settings()
         self.status = tk.StringVar()
         self._build()
@@ -635,10 +706,26 @@ class RecorderWindow(tk.Toplevel):
         self.sound.set(bool(theme.load_setting("record_sound", True)) and not self.no_sound)
         self.hide_app.set(bool(theme.load_setting("record_hide", True)))
         self.folder.set(theme.load_setting("record_folder", "") or default_folder())
+        self.mic.set(bool(theme.load_setting("record_mic", False)) and bool(self.mics))
+        name = theme.load_setting("record_mic_device", "") or ""
+        self.mic_device.set(name if name in self.mics else _DEFAULT_MIC)
+
+    def _mic_choice(self):
+        """None for no microphone, else its name ("" for the default one)."""
+        if not self.mic.get():
+            return None
+        name = self.mic_device.get()
+        return "" if name == _DEFAULT_MIC else name
+
+    def _audio_changed(self):
+        theme.save_setting("record_sound", bool(self.sound.get()))
+        theme.save_setting("record_mic", bool(self.mic.get()))
+        name = self.mic_device.get()
+        theme.save_setting("record_mic_device", "" if name == _DEFAULT_MIC else name)
+        self.mic_box.config(state="readonly" if self.mic.get() else "disabled")
 
     def _summary(self):
         parts = [f"{self.fps.get()} fps",
-                 "with sound" if self.sound.get() else "no sound",
                  "mouse shown" if self.mouse.get() else "no mouse",
                  f"saved in {self.folder.get()}"]
         return "  \u00B7  ".join(parts)
@@ -658,6 +745,30 @@ class RecorderWindow(tk.Toplevel):
         self.area_radio.pack(side="left")
         ttk.Button(row, text="Pick an area...", command=self.pick_area).pack(side="left",
                                                                            padx=(8, 0))
+        audio = ttk.LabelFrame(main, text="Sound", padding=(10, 6))
+        audio.pack(fill="x", pady=(10, 0))
+        game = ttk.Checkbutton(audio, text="Game / computer sound", variable=self.sound,
+                               command=self._audio_changed)
+        game.pack(anchor="w", pady=1)
+        if self.no_sound:
+            game.config(state="disabled")
+            Tooltip(game, self.no_sound)
+        else:
+            Tooltip(game, "What plays through your speakers or headphones")
+        row = ttk.Frame(audio)
+        row.pack(anchor="w", fill="x", pady=(2, 0))
+        mic = ttk.Checkbutton(row, text="Microphone", variable=self.mic,
+                              command=self._audio_changed)
+        mic.pack(side="left")
+        self.mic_box = ttk.Combobox(row, textvariable=self.mic_device, width=34,
+                                    values=[_DEFAULT_MIC, *self.mics], state="readonly")
+        self.mic_box.pack(side="left", padx=(8, 0))
+        self.mic_box.bind("<<ComboboxSelected>>", lambda e: self._audio_changed())
+        if not self.mics:
+            mic.config(state="disabled")
+            Tooltip(mic, "No microphone found." if sys.platform == "win32"
+                    else "Recording a microphone only works on Windows.")
+        self.mic_box.config(state="readonly" if self.mic.get() else "disabled")
         info = ttk.Frame(main)
         info.pack(fill="x", pady=(10, 0))
         self.summary = ttk.Label(info, text=self._summary(), style="Muted.TLabel",
@@ -683,6 +794,7 @@ class RecorderWindow(tk.Toplevel):
     def _settings_changed(self):
         self._load_settings()
         self.summary.config(text=self._summary())
+        self.mic_box.config(state="readonly" if self.mic.get() else "disabled")
 
     def _chosen_area(self):
         root = self.app.root
@@ -748,7 +860,7 @@ class RecorderWindow(tk.Toplevel):
         stamp = datetime.datetime.now().strftime("%Y-%m-%d %H-%M-%S")
         out = os.path.join(folder, f"Recording {stamp}.mp4")
         self.recording = Recording(self.app.ffmpeg, area, int(self.fps.get()), self.mouse.get(),
-                                   self.sound.get(), out, self._done)
+                                   self.sound.get(), out, self._done, mic=self._mic_choice())
         self.withdraw()
         self.app_hidden = self.hide_app.get()
         if self.app_hidden:
@@ -801,9 +913,12 @@ class RecorderWindow(tk.Toplevel):
         if not path:
             self.status.set("Recording discarded.")
             return
-        note = ""
+        missing = []
         if recording and recording.want_sound and recording.sound_error:
-            note = f" (without sound: {recording.sound_error})"
+            missing.append(f"computer sound: {recording.sound_error}")
+        if recording and recording.want_mic is not None and recording.mic_error:
+            missing.append(f"microphone: {recording.mic_error}")
+        note = f" (without {'; '.join(missing)})" if missing else ""
         self.status.set(f"Saved {os.path.basename(path)}{note}.")
         self.on_saved(path, note)
         self.close()

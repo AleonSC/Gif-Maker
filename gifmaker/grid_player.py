@@ -312,7 +312,9 @@ class GridPlayer(tk.Toplevel):
         sound = rec.sound_available() is None and theme.load_setting("record_sound", True)
         self.recording = rec.Recording(
             self.app.ffmpeg, area, int(theme.load_setting("record_fps", 30)),
-            bool(theme.load_setting("record_mouse", True)), sound, out, self._recorded)
+            bool(theme.load_setting("record_mouse", True)), sound, out, self._recorded,
+            mic=(theme.load_setting("record_mic_device", "") or "")
+            if theme.load_setting("record_mic", False) else None)
         try:
             self.recording.start()
         except OSError as e:
