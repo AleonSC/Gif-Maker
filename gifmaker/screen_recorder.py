@@ -303,7 +303,7 @@ class Recording:
 
     def __init__(self, ffmpeg, area, fps, mouse, sound, out_path, on_done, mic=None):
         """sound: record the computer's sound. mic: None for no microphone, else its
-        name ("" for the default one). Both are mixed into the video's sound."""
+        name ("" for the default one). Each is saved as its own audio track."""
         self.ffmpeg, self.area, self.fps, self.mouse = ffmpeg, area, fps, mouse
         self.want_sound, self.out_path, self.on_done = sound, out_path, on_done
         self.want_mic = mic
@@ -432,27 +432,26 @@ class Recording:
         """Put the picture (and sound, lined up) into the final mp4."""
         os.makedirs(os.path.dirname(self.out_path), exist_ok=True)
         cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", self.video]
-        tracks = [(s, wav) for s, wav in ((self.sound, self.wav), (self.mic, self.mic_wav))
-                  if s is not None and s.written > 0]
+        tracks = [(s, wav, title) for s, wav, title in (
+            (self.sound, self.wav, "Game / computer sound"), (self.mic, self.mic_wav, "Microphone"))
+            if s is not None and s.written > 0]
         if tracks:
             start = self.video_start or (self.launched + 0.3)
-            for sound, wav in tracks:
+            for sound, wav, _ in tracks:
                 offset = start - sound.started_at  # how much sound came before frame one
                 if offset >= 0:
                     cmd += ["-ss", f"{offset:.3f}", "-i", wav]
                 else:
                     cmd += ["-itsoffset", f"{-offset:.3f}", "-i", wav]
-            # padded with silence, then cut to the picture's length (-shortest
-            # never ends with apad while the picture is only copied)
+            # Each sound is its own track (game first), padded with silence, then cut
+            # to the picture's length (-shortest never ends with apad while the
+            # picture is only copied).
             length = ff.probe(self.ffmpeg, self.video).duration
-            if len(tracks) == 1:
-                cmd += ["-map", "0:v", "-map", "1:a", "-af", "apad"]
-            else:  # the computer's sound and the microphone, mixed at full volume
-                cmd += ["-filter_complex",
-                        "[1:a]aresample=48000,aformat=channel_layouts=stereo[g];"
-                        "[2:a]aresample=48000,aformat=channel_layouts=stereo[m];"
-                        "[g][m]amix=inputs=2:duration=longest:normalize=0,apad[a]",
-                        "-map", "0:v", "-map", "[a]"]
+            graph = ";".join(f"[{i}:a]apad[a{i}]" for i in range(1, len(tracks) + 1))
+            cmd += ["-filter_complex", graph, "-map", "0:v"]
+            for i, (_, _, title) in enumerate(tracks):
+                cmd += ["-map", f"[a{i + 1}]", f"-metadata:s:a:{i}", f"title={title}",
+                        f"-metadata:s:a:{i}", f"handler_name={title}"]
             cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
                     "-t", f"{length:.3f}"]
         else:
@@ -725,8 +724,7 @@ class RecorderWindow(tk.Toplevel):
         self.mic_box.config(state="readonly" if self.mic.get() else "disabled")
 
     def _summary(self):
-        parts = [f"{self.fps.get()} fps",
-                 "mouse shown" if self.mouse.get() else "no mouse",
+        parts = ["mouse shown" if self.mouse.get() else "no mouse",
                  f"saved in {self.folder.get()}"]
         return "  \u00B7  ".join(parts)
 
@@ -745,6 +743,17 @@ class RecorderWindow(tk.Toplevel):
         self.area_radio.pack(side="left")
         ttk.Button(row, text="Pick an area...", command=self.pick_area).pack(side="left",
                                                                            padx=(8, 0))
+        rate = ttk.Frame(main)
+        rate.pack(fill="x", pady=(10, 0))
+        ttk.Label(rate, text="Frame rate").pack(side="left")
+        self.fps_box = ttk.Combobox(rate, textvariable=self.fps, width=5, state="readonly",
+                                    values=[str(f) for f in FPS_CHOICES])
+        self.fps_box.pack(side="left", padx=(8, 4))
+        self.fps_box.bind("<<ComboboxSelected>>",
+                          lambda e: theme.save_setting("record_fps", int(self.fps.get())))
+        ttk.Label(rate, text="fps", style="Muted.TLabel").pack(side="left")
+        Tooltip(self.fps_box, "Frames per second to record at. 30 is smooth; 60 for games "
+                              "and fast motion (bigger files).")
         audio = ttk.LabelFrame(main, text="Sound", padding=(10, 6))
         audio.pack(fill="x", pady=(10, 0))
         game = ttk.Checkbutton(audio, text="Game / computer sound", variable=self.sound,
@@ -777,8 +786,7 @@ class RecorderWindow(tk.Toplevel):
         change = ttk.Button(info, text="Settings...",
                             command=lambda: self.app.open_settings("Recording"))
         change.pack(side="right", padx=(8, 0))
-        Tooltip(change, "Frame rate, sound, mouse pointer, where recordings are saved, "
-                        "and the screenshot key")
+        Tooltip(change, "Mouse pointer, where recordings are saved, and the screenshot key")
         self.bind("<FocusIn>", lambda e: self._settings_changed())
         ttk.Label(main, textvariable=self.status, style="Muted.TLabel", wraplength=460,
                   justify="left").pack(anchor="w", pady=(6, 0))
