@@ -36,14 +36,17 @@ import zipfile
 from . import ffmpeg_tools as ff
 from .filestore import PathStore, app_data_dir
 
-WHISPER_VERSION = "v1.9.6"
+# The newest whisper.cpp release that ships the Windows build (later ones don't, yet),
+# checked against its SHA-256 so a broken or tampered download is never run.
+WHISPER_VERSION = "v1.9.2"
 WHISPER_ZIP = (f"https://github.com/ggml-org/whisper.cpp/releases/download/"
                f"{WHISPER_VERSION}/whisper-bin-x64.zip")
+WHISPER_SHA256 = "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a"
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin"
-# label -> (model name, download size in MB, rough minimum size to accept)
+# label -> (model name, download size in MB, SHA-1 as whisper.cpp's models/README.md gives it)
 MODELS = {
-    "Small (more accurate)": ("small", 466, 400),
-    "Base (about twice as fast)": ("base", 142, 120),
+    "Small (more accurate)": ("small", 466, "55356645c2b361a969dfd0ef2c5a50d530afd8d5"),
+    "Base (about twice as fast)": ("base", 142, "465707469ff3a37a2b9b8d8f89f2f99de7299dac"),
 }
 DEFAULT_MODEL = "Small (more accurate)"
 LANGUAGES = {"Detect it": "auto", "English": "en", "Spanish": "es", "French": "fr",
@@ -125,8 +128,8 @@ def put(path, segments, lang=None, model=None):
     _store.put(path, {"file": name, "lang": lang, "model": model})
 
 
-def at(segments, t):
-    """The caption showing at time t, or None. segments is in time order."""
+def index_at(segments, t):
+    """The index of the caption showing at time t, or None. segments is in time order."""
     lo, hi = 0, len(segments)
     while lo < hi:  # the last caption starting at or before t
         mid = (lo + hi) // 2
@@ -135,7 +138,13 @@ def at(segments, t):
         else:
             hi = mid
     i = lo - 1
-    return segments[i] if i >= 0 and t < segments[i][1] else None
+    return i if i >= 0 and t < segments[i][1] else None
+
+
+def at(segments, t):
+    """The caption showing at time t, or None. segments is in time order."""
+    i = index_at(segments, t)
+    return None if i is None else segments[i]
 
 
 # ---------------------------------------------------------------- SRT / ASS
@@ -269,8 +278,16 @@ def _burn_folder():
     global _burn_dir
     if _burn_dir is None or not os.path.isdir(_burn_dir):
         root = os.path.join(tempfile.gettempdir(), "GifMaker-captions")
-        shutil.rmtree(root, ignore_errors=True)  # last time's
         os.makedirs(root, exist_ok=True)
+        # Earlier runs' folders, once they're a day old: newer ones may belong to another
+        # GifMaker that's saving right now.
+        for name in os.listdir(root):
+            folder = os.path.join(root, name)
+            try:
+                if time.time() - os.path.getmtime(folder) > 86400:
+                    shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                pass
         _burn_dir = tempfile.mkdtemp(dir=root)
     return _burn_dir
 
@@ -307,8 +324,17 @@ def ready(label):
     return bool(find_whisper()) and os.path.exists(model_path(label))
 
 
-def _download(url, dst, what, on_status, cancelled, total_mb):
-    """Download url to dst, reporting progress; a broken download resumes next time."""
+def _digest(path, algorithm):
+    h = hashlib.new(algorithm)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _download(url, dst, what, on_status, cancelled, total_mb, check):
+    """Download url to dst, reporting progress; a broken download resumes next time.
+    check is (hash algorithm, hex digest) the file must have."""
     part = dst + ".part"
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     have = os.path.getsize(part) if os.path.exists(part) else 0
@@ -338,6 +364,11 @@ def _download(url, dst, what, on_status, cancelled, total_mb):
                                   f"{total / 1048576:.0f} MB...", None)
         if length and os.path.getsize(part) < total:
             raise CaptionError(f"The download of {what} was cut short. Try again.")
+        on_status(f"Checking {what}...", None)
+        if _digest(part, check[0]) != check[1]:
+            os.remove(part)
+            raise CaptionError(f"The download of {what} came out wrong (it isn't the "
+                               "expected file). Try again.")
         os.replace(part, dst)
     except OSError as e:
         raise CaptionError(f"Couldn't download {what}: {e}") from e
@@ -351,8 +382,8 @@ def _fetch_whisper(on_status, cancelled):
         raise CaptionError("Install whisper.cpp's whisper-cli (or set GIFMAKER_WHISPER to it).")
     folder = os.path.join(_tools_dir(), f"whisper-{WHISPER_VERSION}")
     zip_path = folder + ".zip"
-    _download(WHISPER_ZIP, zip_path, "the speech recogniser (about 4 MB)", on_status,
-              cancelled, 4)
+    _download(WHISPER_ZIP, zip_path, "the speech recogniser (about 8 MB)", on_status,
+              cancelled, 8, ("sha256", WHISPER_SHA256))
     try:
         with zipfile.ZipFile(zip_path) as z:
             z.extractall(folder)
@@ -373,15 +404,20 @@ def _fetch_model(label, on_status, cancelled):
     path = model_path(label)
     if os.path.exists(path):
         return path
-    name, mb, _ = model_choice(label)
+    name, mb, sha1 = model_choice(label)
     _download(MODEL_URL.format(name), path, f"the {name} speech model ({mb} MB)", on_status,
-              cancelled, mb)
+              cancelled, mb, ("sha1", sha1))
     return path
 
 
 # ---------------------------------------------------------------- making
 def _work_dir(path):
-    key = os.path.normcase(os.path.abspath(path))
+    """Where unfinished work on path is kept: by its size and modified time, not its
+    name, so it's still found after the video is renamed or moved."""
+    try:
+        key = "{}-{}".format(*_stamp(path))
+    except OSError:
+        key = os.path.normcase(os.path.abspath(path))
     return os.path.join(_tools_dir(), "captions-work", hashlib.sha1(key.encode()).hexdigest()[:16])
 
 
@@ -406,11 +442,13 @@ def _stamp(path):
     return [st.st_size, st.st_mtime_ns]
 
 
-def unfinished(path, label):
-    """How far an earlier, stopped run for path got (0..1), or None."""
+def unfinished(path, label, language):
+    """How far an earlier, stopped run for path with this model and language got
+    (0..1), or None (none, or it would start over)."""
     state = _read_state(_work_dir(path))
     try:
-        if state and state["stamp"] == _stamp(path) and state["model"] == model_choice(label)[0]:
+        if state and state["stamp"] == _stamp(path) and \
+                state["model"] == model_choice(label)[0] and state.get("language") == language:
             done = sum(b - a for k, (a, b) in enumerate(state["pieces"])
                        if str(k) in state["done"])
             return done / max(0.001, state["pieces"][-1][1])

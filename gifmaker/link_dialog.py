@@ -3,7 +3,6 @@
 import os
 import subprocess
 import threading
-import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -13,7 +12,6 @@ from . import ui_thread
 from .tooltip import Tooltip
 
 
-NO_LOGIN = "No (public videos)"
 
 
 class LinkDialog(tk.Toplevel):
@@ -32,9 +30,6 @@ class LinkDialog(tk.Toplevel):
         self.quality = tk.StringVar(value=theme.load_setting("download_quality", "1080p"))
         if self.quality.get() not in downloader.QUALITIES:
             self.quality.set("1080p")
-        self.login = tk.StringVar(value=theme.load_setting("download_login", NO_LOGIN))
-        if self.login.get() not in downloader.BROWSERS:
-            self.login.set(NO_LOGIN)
         self.folder = tk.StringVar(value=theme.load_setting("download_folder", "")
                                    or downloader.default_folder())
         self.status = tk.StringVar()
@@ -77,8 +72,7 @@ class LinkDialog(tk.Toplevel):
         change = ttk.Button(info, text="Settings...",
                             command=lambda: self.app.open_settings("Downloads"))
         change.pack(side="right", padx=(8, 0))
-        Tooltip(change, "Where downloads are saved, and the browser login for videos you "
-                        "can only watch logged in")
+        Tooltip(change, "Where downloads are saved, and the quality to get")
         self.bind("<FocusIn>", lambda e: self._settings_changed())
 
         self.progress = ttk.Progressbar(main, maximum=1.0)
@@ -93,15 +87,11 @@ class LinkDialog(tk.Toplevel):
         ttk.Button(buttons, text="Cancel", command=self.close).pack(side="left", padx=(6, 0))
 
     def _load_settings(self):
-        """Where to save and the login, as set in Settings › Downloads."""
-        login = theme.load_setting("download_login", NO_LOGIN)
-        self.login.set(login if login in downloader.BROWSERS else NO_LOGIN)
+        """Where to save, as set in Settings › Downloads."""
         self.folder.set(theme.load_setting("download_folder", "") or downloader.default_folder())
 
     def _summary(self):
-        login = self.login.get()
-        who = f"logged in with {login}" if login in downloader.BROWSERS else "not logged in"
-        return f"Saved in {self.folder.get()}  \u00B7  {who}"
+        return f"Saved in {self.folder.get()}"
 
     def _settings_changed(self):
         if not self.busy:
@@ -141,7 +131,6 @@ class LinkDialog(tk.Toplevel):
         self.go_btn.config(state="disabled")
         self._set_status("Starting...", None)
         quality, ffmpeg = self.quality.get(), self.app.ffmpeg
-        login = self.login.get() if self.login.get() in downloader.BROWSERS else None
 
         def later(fn):
             try:
@@ -159,20 +148,17 @@ class LinkDialog(tk.Toplevel):
                 status("Finding the video...", None)
                 chosen, name = item, title
                 if chosen is None:
-                    name, videos, note = downloader.list_videos(cmd, url, ffmpeg, login)
+                    name, videos = downloader.list_videos(cmd, url, ffmpeg)
                     if self.cancelled:
                         return
                     if len(videos) > 1:  # several on the page: ask which
-                        later(lambda: self._choose(url, folder, videos, name, note))
+                        later(lambda: self._choose(url, folder, videos, name))
                         return
-                    if note:
-                        status(note, None)
-                        time.sleep(3)
                     if videos:  # just one, found in the page itself
                         chosen = videos[0][0]
                     status("Starting the download...", None)
                 path = downloader.run(
-                    downloader.build_command(cmd, url, folder, quality, ffmpeg, login, chosen,
+                    downloader.build_command(cmd, url, folder, quality, ffmpeg, chosen,
                                              name),
                     lambda frac, text: status(text, frac), lambda: self.cancelled)
                 later(lambda: self._finished(path, None))
@@ -183,14 +169,14 @@ class LinkDialog(tk.Toplevel):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _choose(self, url, folder, videos, title, note=None):
+    def _choose(self, url, folder, videos, title):
         """The page has several videos: list them and download the one picked."""
         self.busy = False
         if self.cancelled or not self.winfo_exists():
             return
         self.go_btn.config(state="normal")
         self._set_status(f"This page has {len(videos)} videos. Pick one.", 0)
-        ChooseVideo(self, videos, lambda key: self._download(url, folder, key, title), note)
+        ChooseVideo(self, videos, lambda key: self._download(url, folder, key, title))
 
     def _finished(self, path, error):
         self.busy = False
@@ -219,7 +205,7 @@ def _length(seconds):
 class ChooseVideo(tk.Toplevel):
     """Pick one of the videos on a page. on_pick(key) gets the one chosen."""
 
-    def __init__(self, parent, videos, on_pick, note=None):
+    def __init__(self, parent, videos, on_pick):
         super().__init__(parent)
         self.on_pick = on_pick
         self.title("Which video?")
@@ -230,9 +216,6 @@ class ChooseVideo(tk.Toplevel):
         ttk.Label(main, text="This page has several videos. The longest is usually the main "
                              "one; the short ones are often previews of other videos.",
                   style="Muted.TLabel", wraplength=520, justify="left").pack(anchor="w")
-        if note:  # e.g. the login couldn't be used, so the main video may be missing
-            ttk.Label(main, text="\u26A0  " + note, wraplength=520, justify="left",
-                      foreground="#e0a030").pack(anchor="w", pady=(6, 0))
         table = ttk.Frame(main)
         table.pack(fill="both", expand=True, pady=8)
         self.tree = ttk.Treeview(table, columns=("length", "size", "name"), show="headings",

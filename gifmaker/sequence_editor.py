@@ -86,6 +86,7 @@ class SequenceEditor(tk.Toplevel):
         self.skim = None  # {"resume": bool} while dragging along the skim strip
         self.picture_clock = None  # (index, monotonic time the picture's t=0 was) when playing
         self.crop = pe.FULL  # of the saved video's frame, as fractions
+        self.crop_aspect = "Free"  # the crop's shape, kept when the size changes
         self.markers_window = None
         self.title("Timeline edit")
         self.geometry("1100x760")
@@ -249,8 +250,9 @@ class SequenceEditor(tk.Toplevel):
         self.bind("<bracketleft>", self._key(self.set_in))
         self.bind("<bracketright>", self._key(self.set_out))
         self.bind("<m>", self._key(self.add_marker))
-        self.bind("<M>", self._key(self.show_markers))
-        self.size_name.trace_add("write", lambda *_: self._refresh())
+        self.bind("<M>", lambda e: self._key(  # (Caps Lock gives "M" without Shift)
+            self.show_markers if e.state & 0x1 else self.add_marker)(e))
+        self.size_name.trace_add("write", lambda *_: (self._keep_crop_shape(), self._refresh()))
         self.bind("<Escape>", lambda e: self.stop())
         self._enable_drop(self)
 
@@ -930,9 +932,29 @@ class SequenceEditor(tk.Toplevel):
         self.stop()
         clip = self.current or self.clips[0]
         CropDialog(self, clip, 0 if clip.image else self.position, self._output_size(),
-                   self.crop, self._crop_set)
+                   self.crop, self._crop_set, self.crop_aspect)
 
-    def _crop_set(self, crop):
+    def _keep_crop_shape(self):
+        """The saved size changed: keep a crop of a fixed shape (1:1...) that shape."""
+        if not self._cropped() or self.crop_aspect == "Free" or not self.clips:
+            return
+        w, h = self._output_size()
+        ratio = pe.ASPECTS.get(self.crop_aspect)
+        ratio = w / h if ratio == "original" else ratio
+        if not ratio:
+            return
+        x, y, cw, ch = self.crop
+        cx, cy = x + cw / 2, y + ch / 2
+        area = cw * ch * w * h  # keep about the same size, as the shape allows
+        nw = min(w, (area * ratio) ** 0.5)
+        nh = min(h, nw / ratio)
+        nw = nh * ratio
+        fw, fh = nw / w, nh / h
+        self.crop = (min(max(0.0, cx - fw / 2), 1 - fw), min(max(0.0, cy - fh / 2), 1 - fh),
+                     fw, fh)
+
+    def _crop_set(self, crop, aspect="Free"):
+        self.crop_aspect = aspect
         self.crop = crop if any(abs(a - b) > 1e-4 for a, b in zip(crop, pe.FULL)) else pe.FULL
         if self._cropped():
             w, h = self._output_size()
@@ -1083,7 +1105,7 @@ class CropDialog(tk.Toplevel):
 
     VIEW_W, VIEW_H = 760, 460
 
-    def __init__(self, editor, clip, t, size, crop, on_done):
+    def __init__(self, editor, clip, t, size, crop, on_done, aspect="Free"):
         super().__init__(editor)
         self.editor, self.on_done = editor, on_done
         self.size = size
@@ -1115,7 +1137,8 @@ class CropDialog(tk.Toplevel):
         bar = ttk.Frame(main)
         bar.pack(fill="x", pady=(8, 0))
         ttk.Label(bar, text="Shape").pack(side="left", padx=(0, 4))
-        self.aspect = tk.StringVar(value="Free")
+        self.aspect = tk.StringVar(value=aspect if aspect in pe.ASPECTS else "Free")
+        self.box.aspect = self.aspect.get()
         shape = ttk.Combobox(bar, textvariable=self.aspect, state="readonly",
                              values=list(pe.ASPECTS), width=9)
         shape.pack(side="left")
@@ -1164,7 +1187,7 @@ class CropDialog(tk.Toplevel):
         self.box.draw()
 
     def _ok(self):
-        self.on_done(tuple(self.box.crop))
+        self.on_done(tuple(self.box.crop), self.aspect.get())
         self._close()
 
     def _close(self):

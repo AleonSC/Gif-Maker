@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -136,69 +135,26 @@ def update_if_due(cmd, on_status=None):
     _mark_checked()
 
 
-# Browsers yt-dlp can borrow a login from (label -> its name for --cookies-from-browser).
-BROWSERS = {"Firefox": "firefox", "Chrome": "chrome", "Edge": "edge", "Brave": "brave",
-            "Opera": "opera", "Vivaldi": "vivaldi", "Chromium": "chromium"}
 LIST_LIMIT = 40  # videos listed from one page at most
 BROWSER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
                  "Gecko) Chrome/130.0.0.0 Safari/537.36")
 
 
-def _login(browser, url):
-    """(yt-dlp arguments for downloading url logged in as in browser, a note for the
-    user or None). Firefox's login is read here (see firefox_cookies); other
-    browsers' by yt-dlp."""
-    name = BROWSERS.get(browser)
-    if not name:
-        return [], None
-    if name == "firefox":
-        from . import firefox_cookies
-
-        site = urllib.parse.urlsplit(url).hostname or "the site"
-        try:
-            cookies, profile = firefox_cookies.cookies_for(url)
-        except (OSError, sqlite3.Error):
-            return ["--cookies-from-browser", name], None  # let yt-dlp try
-        if not cookies:
-            return [], (f"Firefox has no login for {site}" +
-                        ("" if profile else " (Firefox's files weren't found)") +
-                        ", so this is what visitors who aren't logged in get. Log in to "
-                        "the site in Firefox, then try again.")
-        path = os.path.join(tempfile.gettempdir(), f"gifmaker-cookies-{uuid.uuid4().hex}.txt")
-        firefox_cookies.write_netscape(cookies, path)
-        return ["--cookies", path], None
-    return ["--cookies-from-browser", name], None
-
-
-def _forget_login(cmd):
-    """Delete the cookies file a command used, if GifMaker made it."""
-    if "--cookies" in cmd:
-        path = cmd[cmd.index("--cookies") + 1]
-        if os.path.basename(path).startswith("gifmaker-cookies-"):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-
-
-def list_videos(cmd, url, ffmpeg, browser=None):
+def list_videos(cmd, url, ffmpeg):
     """The videos on the page at url, for picking one: (page title, [[key, name,
-    seconds or None, height or None], ...], note). key is the video's number for
-    yt-dlp, or the link of one GifMaker found in the page itself (see _scan). The list
-    is empty when url is simply one video. note says if the login couldn't be used.
-    Raises DownloadError."""
+    seconds or None, height or None], ...]). key is the video's number for yt-dlp, or
+    the link of one GifMaker found in the page itself (see _scan). The list is empty
+    when url is simply one video. Raises DownloadError."""
     folder = tempfile.mkdtemp(prefix="gifmaker-page-")
-    login, note = _login(browser, normalize(url))
     try:
         proc = subprocess.run(
             cmd + ["-J", "--flat-playlist", "--no-playlist", "--no-warnings",
-                   "-I", f"1:{LIST_LIMIT}", "--write-pages", *login, normalize(url)],
+                   "-I", f"1:{LIST_LIMIT}", "--write-pages", normalize(url)],
             capture_output=True, timeout=180, creationflags=_NO_WINDOW, cwd=folder,
             stdin=subprocess.DEVNULL, env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
         found = _scan(folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-        _forget_login(login)
     data = None
     if proc.returncode == 0:
         try:
@@ -216,7 +172,7 @@ def list_videos(cmd, url, ffmpeg, browser=None):
     entries = [e for e in (data.get("entries") or []) if isinstance(e, dict)] \
         if data.get("_type") == "playlist" else [data] if data else []
     if data and data.get("_type") != "playlist" and data.get("extractor_key") not in _GENERIC:
-        return title, [], note  # a site yt-dlp knows, with one video: just download it
+        return title, []  # a site yt-dlp knows, with one video: just download it
     videos = [[i, _entry_name(e), e.get("duration"), e.get("height")]
               for i, e in enumerate(entries, 1)]
     measure = [(v, _entry_url(e), e.get("http_headers"), e.get("cookies"))
@@ -230,7 +186,7 @@ def list_videos(cmd, url, ffmpeg, browser=None):
             videos.append(video)
             measure.append((video, link, None, None))
     if len(videos) < 2 and not any(isinstance(v[0], str) for v in videos):
-        return title, [], note
+        return title, []
     links = [_entry_url(e) for e in entries] + [v[0] for v in videos[len(entries):]]
     _tell_apart(videos, links)
     # Videos found in a page's HTML come without a length: ask ffmpeg (all at once).
@@ -240,7 +196,7 @@ def list_videos(cmd, url, ffmpeg, browser=None):
         t.start()
     for t in threads:
         t.join(timeout=25)
-    return title, videos, note
+    return title, videos
 
 
 _MEDIA_LINK = re.compile(r"""https?:(?:\\?/){2}[^\s"'<>()]+?\.(?:m3u8|mpd|mp4|webm|m4v|mov)"""
@@ -367,13 +323,12 @@ def _cookie_header(cookies):
     return "; ".join(p for p in pairs if "=" in p and p.split("=", 1)[0].strip().lower() not in skip)
 
 
-def build_command(cmd, url, folder, quality, ffmpeg, browser=None, item=None, title=None):
-    """The yt-dlp command line that downloads url as an mp4 into folder, logged in as in
-    browser if given. item picks one video from a page with several (see list_videos):
+def build_command(cmd, url, folder, quality, ffmpeg, item=None, title=None):
+    """The yt-dlp command line that downloads url as an mp4 into folder. item picks
+    one video from a page with several (see list_videos):
     its number, or a link found in the page, downloaded as coming from that page and
     named after title."""
     name = "%(title).120B [%(id)s].%(ext)s"
-    login = _login(browser, normalize(url))[0]
     extra = ["-I", str(item)] if isinstance(item, int) else []
     if isinstance(item, str):
         extra = _from_page(url)
@@ -385,7 +340,7 @@ def build_command(cmd, url, folder, quality, ffmpeg, browser=None, item=None, ti
     # through the Windows code page, which mangles emoji and many accented letters.
     record = os.path.join(tempfile.gettempdir(), f"gifmaker-saved-{uuid.uuid4().hex}.txt")
     return cmd + [
-        *login, *extra,
+        *extra,
         "--print-to-file", "after_move:%(filepath)s", record,
         "--no-playlist", "--newline", "--progress", "--no-colors", "--windows-filenames",
         "--ffmpeg-location", ffmpeg,
@@ -451,7 +406,6 @@ def run(cmd, on_progress=None, should_cancel=None):
             os.remove(record)
         except OSError:
             pass
-    _forget_login(cmd)
     if proc.returncode != 0 or not saved or not os.path.exists(saved):
         if errors:
             reason = errors[-1]
@@ -503,14 +457,6 @@ def _plain(reason):
     if "sign in to confirm" in low or ("age" in low and "restrict" in low):
         return ("The site wants you to sign in first (age-restricted or bot check), so it "
                 "can't be downloaded this way. " + reason[:200])
-    if "cookie" in low and ("decrypt" in low or "dpapi" in low or "app-bound" in low):
-        return ("Couldn't use that browser's login: Chrome and Edge now lock it away from "
-                "other programs. Log in to the site in Firefox and pick Firefox instead.")
-    if "cookie" in low and ("could not copy" in low or "permission" in low or "locked" in low):
-        return ("Couldn't read that browser's login while it's open. Close the browser "
-                "completely and try again (or use Firefox, which works while open).")
-    if "could not find" in low and "cookies database" in low:
-        return "That browser isn't installed, or has no login saved. Pick the one you log in with."
     if "drm" in low:
         return "That video is copy-protected (DRM), so it can't be downloaded."
     if "private video" in low or "video unavailable" in low or "removed" in low:

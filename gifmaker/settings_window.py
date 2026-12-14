@@ -21,7 +21,6 @@ from .tooltip import Tooltip
 from .version import __version__
 
 PAGES = ("General", "Slideshow", "Sort keys", "Recording", "Downloads", "Captions", "Updates")
-NO_LOGIN = "No (public videos)"  # (the same words as the Download link window)
 WRAP = 440
 
 
@@ -226,19 +225,12 @@ class SettingsWindow(tk.Toplevel):
         quality = _setting_var(tk.StringVar, "download_quality", "1080p")
         if quality.get() not in downloader.QUALITIES:
             quality.set("1080p")
-        login = _setting_var(tk.StringVar, "download_login", NO_LOGIN)
-        if login.get() not in downloader.BROWSERS:
-            login.set(NO_LOGIN)
         folder = _setting_var(tk.StringVar, "download_folder", downloader.default_folder())
-        self.dl_vars = (quality, login, folder)
+        self.dl_vars = (quality, folder)
         self._note(p, "Used by Download link (in the library's Tools, or Ctrl+L). The quality "
                       "can also be changed for each download.")
         self._choice_row(p, "Quality", quality, list(downloader.QUALITIES),
                          tip="The highest quality to get (lower downloads faster).")
-        self._choice_row(p, "Logged in", login, [NO_LOGIN, *downloader.BROWSERS], width=18,
-                         tip="For videos you can only watch logged in: pick the browser "
-                             "you're logged in to the site with. Firefox works best; Chrome "
-                             "and Edge lock their logins away from other programs.")
         self._folder_row(p, "Save in", folder, "Save downloads in")
 
     def _page_captions(self, p):

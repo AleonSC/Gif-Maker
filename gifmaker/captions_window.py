@@ -103,10 +103,10 @@ class CaptionsWindow(tk.Toplevel):
         """The video is at t: pick out its caption (if following)."""
         if not self.follow.get() or not self.segments or self.search.get().strip():
             return
-        seg = captions.at(self.segments, t)
-        if seg is None:
+        i = captions.index_at(self.segments, t)
+        if i is None:
             return
-        iid = str(self.segments.index(seg))
+        iid = str(i)
         if iid != self.following and self.tree.exists(iid):
             self.following = iid
             self.tree.selection_set(iid)

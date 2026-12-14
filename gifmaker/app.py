@@ -7,7 +7,6 @@ import queue
 import random
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -79,6 +78,7 @@ MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | ff.IMAGE_EXTENSIONS  # what folder browsin
 # Keyboard shortcuts are ignored while one of these has focus.
 _NO_SHORTCUT_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Button, ttk.Checkbutton)
 # The arrow keys go between files unless a box is being typed in (a focused button is fine).
+SHIFT = 0x1  # Tk's event.state bit for the Shift key
 _TYPING_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox)
 
 
@@ -300,6 +300,9 @@ class GifMakerApp:
                     self.grid_window.remove(tile)
         if self.sequence_window is not None:
             self.sequence_window.uses(matches)
+        job = self.caption_job
+        if job and matches(job.path):  # (what's done is kept, and found again by Continue)
+            job.cancel()
         if not self.video_path or not matches(self.video_path):
             return lambda mapping: None
         path, position = self.video_path, self.position.get()
@@ -839,8 +842,10 @@ class GifMakerApp:
         self._bind_editor("<Shift-Right>", lambda e: self._key_step(e, "+f"))
         self._bind_editor("<bracketleft>", lambda e: self._key_set(e, self.set_start))
         self._bind_editor("<bracketright>", lambda e: self._key_set(e, self.set_end))
+        # (With Caps Lock on, a plain M arrives as "M": only Shift opens the list.)
         self._bind_editor("<m>", lambda e: self._key_marker(e, self.add_marker))
-        self._bind_editor("<M>", lambda e: self._key_marker(e, self.show_markers))
+        self._bind_editor("<M>", lambda e: self._key_marker(
+            e, self.show_markers if e.state & SHIFT else self.add_marker))
         self._bind_editor("<Prior>", lambda e: self._key_set(e, lambda: self.open_neighbour(-1)))
         self._bind_editor("<Next>", lambda e: self._key_set(e, lambda: self.open_neighbour(1)))
         self._bind_editor("<Delete>", lambda e: self._key_set(e, self.delete_file))
@@ -2490,11 +2495,16 @@ class GifMakerApp:
                 "Make captions again", "Make this video's captions again? The ones it has "
                 "(with any changes you made) are replaced."):
             return
+        try:
+            st = os.stat(path)
+            stamp = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
         self.caption_job = captions.Job(
             self.ffmpeg, path, self._caption_model(), self._caption_language(),
             lambda text, f: ui_thread.call(lambda: self._caption_progress(path)),
             lambda segs, lang, err: ui_thread.call(
-                lambda: self._captions_made(path, segs, lang, err)))
+                lambda: self._captions_made(path, segs, lang, err, stamp)))
         self._captions_changed()
 
     def _caption_progress(self, path):
@@ -2502,8 +2512,10 @@ class GifMakerApp:
         if job and path == self._caption_path() and not job.cancel_requested:
             self.captions_label.config(text=job.status)
 
-    def _captions_made(self, path, segments, lang, err):
+    def _captions_made(self, path, segments, lang, err, stamp=None):
         self.caption_job = None
+        if not os.path.exists(path) and stamp:  # renamed or moved outside GifMaker meanwhile
+            path = files.find_by_stamp(os.path.dirname(path), stamp) or path
         name = os.path.basename(path)
         if err == "cancelled":
             msg = f"Stopped making captions for {name}. Make captions carries on from there."
@@ -2530,7 +2542,8 @@ class GifMakerApp:
             self.caption_btn.config(text="■ Stop")
             self.captions_label.config(text=job.status)
         else:
-            left = captions.unfinished(path, self._caption_model()) if path else None
+            left = captions.unfinished(path, self._caption_model(),
+                                       self._caption_language()) if path else None
             if left is not None and not self.captions:
                 self.caption_btn.config(text=f"Continue ({left * 100:.0f}%)")
             else:

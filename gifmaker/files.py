@@ -57,6 +57,22 @@ def send_to_trash(path):
     filestore.forget(path)
 
 
+def find_by_stamp(folder, stamp):
+    """The file in folder with this (size, modified time in ns), or None."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return None
+    for entry in entries:
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if entry.is_file() and (st.st_size, st.st_mtime_ns) == tuple(stamp):
+            return entry.path
+    return None
+
+
 def free_name(folder, name):
     """A path in folder for a file called name, adding " (2)", " (3)"... if it's taken."""
     stem, ext = os.path.splitext(name)
