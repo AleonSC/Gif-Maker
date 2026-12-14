@@ -6,6 +6,9 @@ busy in the background. Thumbnails are a frame a few seconds in, kept as PNG in
 memory and on disk (%LOCALAPPDATA%\\GifMaker\\thumbs) so they're instant next
 time, and shown at the size picked with the slider: the grid fits as many per
 row as the panel's width allows.
+
+Resting the mouse on a video's (or GIF's) thumbnail cycles through frames from across
+it, with a bar along the bottom showing where in the video each one is from.
 """
 
 import collections
@@ -31,6 +34,10 @@ DISK_CACHE = 20000  # thumbnails kept on disk (~20-50 KB each): a 15,000-file fo
 SHOWN_CACHE = 300  # thumbnail pictures kept ready to draw (Windows limits graphics objects)
 MARGIN_ROWS = 2  # rows drawn (and made) above and below the ones in view
 WORKERS = 2  # thumbnails made at once
+CYCLE_AFTER_MS = 300  # resting on a thumbnail this long starts cycling its frames
+CYCLE_FRAMES = 8  # frames shown, evenly spread through the video
+CYCLE_MS = 450  # how long each shows
+CYCLE_CACHE = 24  # videos whose frames are kept for hovering again
 
 
 def _thumb_dir():
@@ -103,6 +110,9 @@ class FileBrowser(ttk.Frame):
         self.name_font = font.nametofont("TkDefaultFont").copy()
         self.name_font.configure(size=max(7, self.name_font.cget("size") - 1))
         self.names = {}  # (name, width) -> the name shortened to fit
+        self.cycle = None  # the path whose frames are cycling (or being fetched)
+        self.cycle_job = None
+        self.cycle_frames = collections.OrderedDict()  # (path, w, h) -> [PhotoImage]
         self._build()
         theme.on_change(self._recolor)
         for _ in range(WORKERS):
@@ -146,7 +156,9 @@ class FileBrowser(ttk.Frame):
         self.canvas.bind("<End>", lambda e: self._select_index(len(self.paths) - 1))
         self.canvas.bind("<Return>", lambda e: self._activate(self.current))
         self.canvas.bind("<Motion>", self._hover)
-        self.canvas.bind("<Leave>", lambda e: self.canvas.delete("hover"))
+        self.canvas.bind("<Leave>", lambda e: (self.canvas.delete("hover"),
+                                               self._stop_cycle()))
+        self.hover_path = None
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.canvas.bind(seq, self._wheel)
         self.hover_name = None
@@ -303,6 +315,7 @@ class FileBrowser(ttk.Frame):
 
     def _layout(self):
         """Work out the grid for the panel's width; only the cells in view get drawn."""
+        self._stop_cycle()
         c = self.canvas
         c.delete("all")
         self.drawn = set()
@@ -512,6 +525,11 @@ class FileBrowser(ttk.Frame):
         self.hover_name = name
         self.canvas.delete("hover")
         self.canvas.config(cursor="hand2" if hit else "")
+        self._stop_cycle()
+        self.hover_path = hit[0] if hit else None
+        if hit and not ff.is_image(hit[0]):
+            path = hit[0]
+            self.cycle_job = self.after(CYCLE_AFTER_MS, lambda: self._start_cycle(path))
         if hit:
             _, x, y = hit
             w, h, label = self._metrics()
@@ -523,12 +541,86 @@ class FileBrowser(ttk.Frame):
             step = -1
         else:
             step = 1
+        self._stop_cycle()
+        self.hover_name = None  # (whatever is under the mouse now starts again on a move)
         if event.state & 0x4:  # Ctrl: bigger or smaller thumbnails
             self.size.set(min(MAX_SIZE, max(MIN_SIZE, self.size.get() - step * 20)))
             self._size_changed()
         else:
             self.canvas.yview_scroll(step * 2, "units")
         return "break"
+
+    # ------------------------------------------- frames cycling on hover
+    def _stop_cycle(self):
+        if self.cycle_job:
+            self.after_cancel(self.cycle_job)
+            self.cycle_job = None
+        self.cycle = None
+        self.canvas.delete("cycle")
+
+    def _start_cycle(self, path):
+        self.cycle_job = None
+        if path != self.hover_path or path not in self.index:
+            return
+        _, _, w, h, _ = self.grid
+        self.cycle = path
+        key = (path, w, h)
+        if key in self.cycle_frames:
+            self.cycle_frames.move_to_end(key)
+            self._cycle_tick(path, self.cycle_frames[key], 0)
+            return
+        ffmpeg = self.ffmpeg
+
+        def work():
+            try:
+                info = ff.probe(ffmpeg, path)
+            except Exception:  # noqa: BLE001 - no frames, then
+                return
+            if info.duration < 0.3 or not info.width:
+                return
+            fw, fh = ff.fit_size(info.width, info.height, w, h, upscale=True)
+            n = CYCLE_FRAMES if info.duration >= 2 else 4
+            times = [info.duration * (k + 0.5) / n for k in range(n)]
+            frames = ff.grab_frames(ffmpeg, path, times, fw, fh)
+            if frames:
+                ui_thread.call(lambda: self._cycle_ready(path, key, fw, fh, frames))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cycle_ready(self, path, key, fw, fh, frames):
+        if self.closed or not self.winfo_exists():
+            return
+        try:
+            images = [tk.PhotoImage(master=self, data=b"P6 %d %d 255\n" % (fw, fh) + f,
+                                    format="ppm") for f in frames]
+        except tk.TclError:
+            return
+        self.cycle_frames[key] = images
+        while len(self.cycle_frames) > CYCLE_CACHE:
+            self.cycle_frames.popitem(last=False)
+        if self.cycle == path and not self.cycle_job:
+            self._cycle_tick(path, images, 0)
+
+    def _cycle_tick(self, path, images, k):
+        i = self.index.get(path)
+        if self.cycle != path or i is None or i not in self.drawn:
+            return
+        c = self.canvas
+        c.delete("cycle")
+        x, y = self._cell_xy(i)
+        _, _, w, h, _ = self.grid
+        c.create_rectangle(x, y, x + w, y + h, fill="black", width=0, tags="cycle")
+        c.create_image(x + w // 2, y + h // 2, image=images[k], tags="cycle")
+        # Where in the video this frame is from.
+        bar = max(2, round(h * 0.03))
+        c.create_rectangle(x, y + h - bar, x + w, y + h, fill="#000000", stipple="gray50",
+                           width=0, tags="cycle")
+        c.create_rectangle(x, y + h - bar, x + w * (k + 1) / len(images), y + h,
+                           fill=theme.colors["select"], width=0, tags="cycle")
+        c.tag_raise(f"i{i}&&frame")
+        c.tag_raise("hover")
+        self.cycle_job = self.after(CYCLE_MS, lambda: self._cycle_tick(
+            path, images, (k + 1) % len(images)))
 
     def _recolor(self):
         self.canvas.config(bg=theme.colors["field"], yscrollincrement=20)
