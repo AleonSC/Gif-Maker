@@ -119,7 +119,9 @@ Ctrl + mouse wheel over it) makes the thumbnails bigger or smaller, and the rows
 however many fit across; drag the divider between the video and the panel to make it wider
 or narrower. Only the thumbnails in view are drawn and made, so folders of thousands of files open
 at once and don't keep the computer busy; thumbnails are remembered, so they show at
-once next time.
+once next time. Rest the mouse on a video's or GIF's thumbnail (here or in the library)
+and it cycles through frames from across the whole video, with a bar showing where each
+is from.
 
 **Right-click** a thumbnail for a pop-up menu, like Explorer's, with a big preview of the
 file beside it (videos play silently): Open, Rename (F2), Move or Copy to a folder (or
