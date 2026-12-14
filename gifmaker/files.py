@@ -6,6 +6,9 @@ import re
 import sys
 import uuid
 
+from . import captions  # noqa: F401  (its store, so captions follow their videos)
+from . import filestore
+from . import markers  # noqa: F401  (likewise)
 from . import seen
 
 
@@ -24,6 +27,7 @@ def send_to_trash(path):
     if sys.platform != "win32":
         os.remove(path)
         seen.forget(path)
+        filestore.forget(path)
         return
     import ctypes
     from ctypes import wintypes
@@ -50,6 +54,23 @@ def send_to_trash(path):
     if result != 0 or op.fAnyOperationsAborted or os.path.exists(path):
         raise OSError(f"Windows couldn't move it to the Recycle Bin (code {result}).")
     seen.forget(path)
+    filestore.forget(path)
+
+
+def find_by_stamp(folder, stamp):
+    """The file in folder with this (size, modified time in ns), or None."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return None
+    for entry in entries:
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if entry.is_file() and (st.st_size, st.st_mtime_ns) == tuple(stamp):
+            return entry.path
+    return None
 
 
 def free_name(folder, name):
@@ -74,6 +95,7 @@ def move_file(src, dst, tries=20, wait=0.15):
                 raise FileExistsError(f"{os.path.basename(dst)} is already there.")
             os.rename(src, dst)
             seen.moved(src, dst)
+            filestore.moved(src, dst)
             return
         except PermissionError:
             if attempt == tries - 1:
@@ -88,6 +110,7 @@ def move_file(src, dst, tries=20, wait=0.15):
         try:
             os.remove(src)
             seen.moved(src, dst)
+            filestore.moved(src, dst)
             return
         except OSError:
             if attempt == tries - 1:
@@ -274,7 +297,9 @@ def rename_all(folder, plan, on_progress=None):
         detail = f" ({originals.get(name, name)})" if name else ""
         raise OSError(f"{e.strerror or e}{detail}. Nothing was renamed.") from e
     # seen / unseen marks go with the files
-    seen.moved_all([(os.path.join(folder, old), os.path.join(folder, new)) for old, new in plan])
+    pairs = [(os.path.join(folder, old), os.path.join(folder, new)) for old, new in plan]
+    seen.moved_all(pairs)
+    filestore.moved_all(pairs)
     return plan
 
 

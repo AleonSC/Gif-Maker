@@ -3,6 +3,7 @@
 import tkinter as tk
 
 from . import theme
+from .ffmpeg_tools import format_time
 
 MARGIN = 12  # pixels left/right of the track, so the markers can be grabbed at the ends
 GRAB = 8  # how close (pixels) the mouse must be to grab a marker
@@ -12,8 +13,10 @@ COLORS = {
     "end": "#d03a3a",
     "section": "#f2b75a",
     "section_selected": "#e07b00",
+    "flag": "#3a8ee6",
 }
 LANE_TOP = 47  # the strip under the track that shows the saved sections
+FLAG_H = 14  # the strip at the bottom that shows the video's markers
 
 
 class Timeline(tk.Canvas):
@@ -26,16 +29,30 @@ class Timeline(tk.Canvas):
       on_seek_end()         when the mouse is released after seeking
       on_marker(which, t, final)  which is "start" or "end"; final on release
       on_section(index)     a section was clicked (None: an empty part of the strip)
+      on_flag(index)        one of the video's markers (set_flags) was clicked
+      on_hover(t, x)        the mouse rests over the track at time t, x pixels along
+                            (None, None: it left the track, or a button went down)
+
+    The video's markers (notes at points in time) show as blue flags in a strip at the
+    bottom, with their text on hover, when on_flag is given.
     """
 
-    def __init__(self, master, on_seek, on_seek_end, on_marker, on_section=None, **kw):
+    def __init__(self, master, on_seek, on_seek_end, on_marker, on_section=None,
+                 on_flag=None, on_hover=None, **kw):
         # Without on_section there's no sections strip, which makes it more compact.
         height = LANE_TOP + 14 if on_section else LANE_TOP - 2
+        self.flag_top = height
+        if on_flag:
+            height += FLAG_H
         super().__init__(master, height=height, highlightthickness=0, **kw)
         self.on_seek = on_seek
         self.on_seek_end = on_seek_end
         self.on_marker = on_marker
         self.on_section = on_section
+        self.on_flag = on_flag
+        self.on_hover = on_hover or (lambda t, x: None)
+        self.flags = []
+        self.flag_tip = None
         self.config(bg=theme.colors["bg"])
         theme.on_change(lambda: (self.config(bg=theme.colors["bg"]), self.redraw()))
         self.sections = []
@@ -50,6 +67,7 @@ class Timeline(tk.Canvas):
         self.bind("<B1-Motion>", self._motion)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Motion>", self._hover)
+        self.bind("<Leave>", lambda e: (self._tip(None), self.on_hover(None, None)))
 
     # ------------------------------------------------------------ public
     def set_duration(self, duration):
@@ -68,6 +86,11 @@ class Timeline(tk.Canvas):
         self.sections, self.selected = list(sections), selected
         self.redraw()
 
+    def set_flags(self, flags):
+        """The video's markers: [(t, text)]."""
+        self.flags = list(flags)
+        self.redraw()
+
     # ---------------------------------------------------------- geometry
     def _x(self, t):
         w = self.winfo_width() - 2 * MARGIN
@@ -82,6 +105,15 @@ class Timeline(tk.Canvas):
         hits = [i for i, (s, e) in enumerate(self.sections) if s <= t <= e]
         # Overlapping sections: prefer the shortest, so small ones stay clickable.
         return min(hits, key=lambda i: self.sections[i][1] - self.sections[i][0]) if hits else None
+
+    def _flag_at(self, x):
+        if not self.duration or not self.flags:
+            return None
+        best = min(range(len(self.flags)), key=lambda i: abs(self._x(self.flags[i][0]) - x))
+        return best if abs(self._x(self.flags[best][0]) - x) <= GRAB else None
+
+    def _in_flags(self, y):
+        return self.on_flag is not None and y >= self.flag_top - 1
 
     def _marker_at(self, x):
         if not self.duration:
@@ -104,6 +136,14 @@ class Timeline(tk.Canvas):
             order = [i for i in range(len(self.sections)) if i != self.selected]
             if self.selected is not None:
                 order.append(self.selected)  # drawn last, on top
+            if self.on_flag:
+                y = self.flag_top
+                for t, _text in self.flags:
+                    x = self._x(t)
+                    self.create_line(x, 14, x, 30, fill=COLORS["flag"], width=1, dash=(2, 2))
+                    self.create_line(x, y + 1, x, y + FLAG_H - 1, fill=COLORS["flag"], width=2)
+                    self.create_polygon(x, y + 1, x + 8, y + 4, x, y + 7,
+                                        fill=COLORS["flag"], outline=COLORS["flag"])
             for i in order:
                 s, e = self.sections[i]
                 sel = i == self.selected
@@ -129,16 +169,50 @@ class Timeline(tk.Canvas):
                          width=2, tags="playhead")
 
     # ------------------------------------------------------------- mouse
+    def _tip(self, text, x=0):
+        if self.flag_tip:
+            self.flag_tip.destroy()
+            self.flag_tip = None
+        if text:
+            self.flag_tip = tip = tk.Toplevel(self)
+            tip.wm_overrideredirect(True)
+            tip.wm_geometry(f"+{self.winfo_rootx() + int(x) + 8}"
+                            f"+{self.winfo_rooty() + self.winfo_height() + 2}")
+            tk.Label(tip, text=text, background=theme.colors["tip"],
+                     foreground=theme.colors["tip_fg"], relief="solid", borderwidth=1,
+                     padx=6, pady=2, wraplength=360, justify="left").pack()
+
     def _hover(self, event):
+        over_track = self.dragging is None and self.duration and event.y < LANE_TOP - 2
+        self.on_hover(self._t(event.x) if over_track else None, event.x)
+        if self.dragging is None and self._in_flags(event.y):
+            i = self._flag_at(event.x)
+            self.config(cursor="hand2" if i is not None else "")
+            if i is None:
+                self._tip(None)
+            elif self.flag_tip is None or getattr(self.flag_tip, "index", None) != i:
+                t, text = self.flags[i]
+                self._tip(f"{format_time(t)}  {text}" if text else format_time(t),
+                          self._x(t))
+                self.flag_tip.index = i
+            return
+        self._tip(None)
         if self.dragging is None:
-            if self.on_section and event.y >= LANE_TOP - 2:
+            if self.on_section and self.flag_top > event.y >= LANE_TOP - 2:
                 cursor = "hand2" if self._section_at(event.x) is not None else ""
             else:
                 cursor = "sb_h_double_arrow" if self._marker_at(event.x) else ""
             self.config(cursor=cursor)
 
     def _press(self, event):
+        self.on_hover(None, None)
         if not self.duration:
+            return
+        if self._in_flags(event.y):
+            i = self._flag_at(event.x)
+            if i is not None:
+                self._tip(None)
+                self.on_flag(i)
             return
         if self.on_section and event.y >= LANE_TOP - 2:
             self.on_section(self._section_at(event.x))

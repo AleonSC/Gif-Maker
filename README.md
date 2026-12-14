@@ -15,7 +15,7 @@ screen, Slideshow, Grid player, Timeline edit and Rename files.
 **Settings** (top right in the library and the editor) holds every preference, in pages:
 General (dark mode, one window, autoplay, loop, show in folder after saving), Slideshow,
 Sort keys, Recording (frame rate, sound, mouse, folder, screenshot key), Downloads
-(quality, browser login, folder) and Updates. The Record screen and Download link windows
+(quality, folder), Captions and Updates. The Record screen and Download link windows
 just ask what to record or download, with a line saying their settings and a
 **Settings...** button to change them; Record screen can also **Take screenshot**. The
 Make GIF / Save video / Snapshot window shows the preview on the left and its options in
@@ -28,7 +28,10 @@ result and Save below them.
    **Loop** to have it start over at the end), or
    click and drag on the timeline / use the step buttons / Shift+←→ to find the part
    you want. While you drag, the preview shows quick keyframe thumbnails; the exact frame
-   appears as soon as you stop.
+   appears as soon as you stop. Rest the mouse on the timeline and a strip of frames
+   slides up showing the frames around that point; click one to jump exactly there (the
+   strip then centres on it, so its neighbours are one click away), and scroll over it
+   to space the frames 1 frame, 5 frames, 1 second or 5 seconds apart.
 3. Set the clip by dragging the green (start) and red (end) markers on the timeline, with
    the **[** and **]** buttons on the play bar (or the `[` and `]` keys), which also work
    while the video plays, or by typing times like `12.5` or `1:02.25` into **Start** and
@@ -56,11 +59,7 @@ opens it, ready to clip: paste the page's link, pick the quality and the folder,
 link from the browser onto it. It uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), which
 GifMaker fetches the first time (about 18 MB) and keeps up to date by itself, since sites
 change often. RedGifs works with any of its links, including the file links
-(media.redgifs.com/Name.mp4) its download button gives. For videos you can only watch
-logged in (e.g. as a subscriber), set **Logged in** to the browser you're logged in to the
-site with, and the download uses that login. Firefox works best: GifMaker reads its login
-itself, including a fresh one and one without "remember me". Chrome and Edge lock their
-logins away from other programs. When a page has several videos (the main one and
+(media.redgifs.com/Name.mp4) its download button gives. When a page has several videos (the main one and
 previews of others), GifMaker lists them with their lengths and downloads the one you pick. Copy-protected videos (DRM) and ones that need you to sign in can't be
 downloaded.
 
@@ -73,6 +72,29 @@ a video, set the markers and click **+ Section** for each part: the sections app
 the orange strip under the timeline (click one to change it with the markers, then
 **✓ Done**), and **Save video...** joins them in time order and cuts out the rest, or
 saves each section as its own numbered video.
+
+**Markers** note moments in a video: press **M** (or **+ Marker** in the MARKERS row) to put a
+marker with a note at the playhead. Markers show as blue flags under the timeline (hover
+to read the note, click to jump there), and **List...** (Shift+M) shows them all: click one
+to jump to it, edit its note, move it to the playhead or delete it. They're kept with the
+video file (in %APPDATA%\GifMaker\markers.json, like seen marks), so they're back whenever
+you open it, and they follow the file when GifMaker renames or moves it (or when it's moved
+in Explorer). Timeline edit shows and adds markers on the chosen clip's video the same way.
+
+**Captions** turn a video's speech into text, on your computer (nothing is uploaded): click
+**Make captions** in the CAPTIONS row. It uses [Whisper](https://github.com/ggml-org/whisper.cpp),
+which GifMaker fetches the first time with its speech model (Small, 466 MB, or Base, 142 MB
+and about twice as fast: Settings › Captions, where you can also set the language or let it
+detect it). Long videos are fine: the sound is split at pauses into pieces of a few
+minutes, done one after another with the progress shown, and each finished piece is kept,
+so **■ Stop** (or closing GifMaker) loses nothing: **Continue** carries on from there. You
+can keep using GifMaker, and open other videos, while it works. The captions show over the
+video as it plays (untick **Show** to hide them); **List...** shows them all, with a search
+box: click one to jump there, fix its words or delete it. They're kept with the video like
+markers, and **Export .srt...** saves a subtitle file other players can use. Tick **Burn into
+saves** to draw them into the picture of the GIFs and videos you save (Make GIF, Save video,
+and Timeline edit, where it's **Captions** on the Save bar); otherwise a saved video keeps
+the captions of its parts as captions you can show or hide.
 
 The speed box, **Sound** switch and volume slider on the play bar set the playback speed (the sound keeps its
 pitch) and volume; the second, smaller slider (**Boost**) makes quiet videos up to 4x louder (very loud parts may distort). **Delete...** (or the Delete key) deletes the open video, after
@@ -169,7 +191,10 @@ main window, trimmed to its markers, or one clip per section). The clips sit on 
 the bottom and play left to right: drag one to move it (or use **◀ ▶**), click one to trim it
 with the green and red markers (or **[** and **]**), and pick how long each picture shows.
 **Duplicate** lets you use another part of the same video, **Sound** keeps or mutes a clip's
-sound, and **Play all** previews the whole thing. **Save video...** makes one MP4 at the size
+sound, and **Play all** previews the whole thing. Drag along the strip at the top of the
+track to skim through the whole edit; let go and it plays on from there, clip after clip.
+**Crop...** crops the saved video: drag a box on a frame of it (pick a shape like 1:1 or
+9:16 to lock it). The saved video keeps the markers of the parts it's made of. **Save video...** makes one MP4 at the size
 and frame rate you pick (clips of another shape get black bars, not stretched) and can open
 it in GifMaker straight away, ready to make GIFs from.
 

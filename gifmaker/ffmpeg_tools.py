@@ -361,16 +361,18 @@ def direction_filters(direction):
 
 def build_animation_command(ffmpeg, src, dst, start, end, fps, width, speed=1.0,
                             fmt="GIF", direction="Forward", colors=256, loop=True,
-                            pre_vf="", dither="sierra2_4a"):
+                            pre_vf="", dither="sierra2_4a", captions=""):
     """Build the ffmpeg command line for an animated GIF, WebP or PNG of start..end.
 
     pre_vf (e.g. a transform_filters() chain) is applied first. width 0 keeps
     the size; otherwise it's scaled down (never up) to that width. direction is
     Forward, Reverse, or Boomerang (forward then back). GIFs use a palette made
     for the clip (two-pass), which gives much better colours than the default.
+    captions is a filter that draws captions (captions.write_burn_files), timed from
+    start, applied after pre_vf.
     """
     seek, pre, origin = _seek(src, start)
-    filters = [_trim_video(origin), pre_vf]
+    filters = [_trim_video(origin), pre_vf, captions]
     if speed != 1.0:
         filters.append(f"setpts=PTS/{speed}")
     filters.append(f"fps={fps}")
@@ -420,14 +422,14 @@ def merge_sections(sections):
     return merged
 
 
-def build_clip_command(ffmpeg, src, dst, sections, has_audio, pre_vf=""):
+def build_clip_command(ffmpeg, src, dst, sections, has_audio, pre_vf="", captions=""):
     """Build the ffmpeg command line to save sections of a video, joined, as an MP4.
 
     sections is a list of (start, end) in play order. Each is read with its own
     exact seek and the pieces are joined, so everything outside them is cut out.
     The video is re-encoded (H.264 + AAC, quality close to the original) so cuts
     land exactly on the given times. pre_vf (e.g. transform_filters()) is applied
-    to the joined video.
+    to the joined video, then captions (a filter drawing captions timed on it).
     """
     cmd = [ffmpeg, "-hide_banner", "-y", "-nostats", "-loglevel", "error",
            "-progress", "pipe:1"]
@@ -457,7 +459,8 @@ def build_clip_command(ffmpeg, src, dst, sections, has_audio, pre_vf=""):
     audio = 1 if has_audio else 0
     graph.append(f"{joined}concat=n={len(sections)}:v=1:a={audio}[vj]" + ("[aj]" if audio else ""))
     # H.264 in yuv420p needs even dimensions
-    graph.append("[vj]" + chain(pre_vf, "scale=trunc(iw/2)*2:trunc(ih/2)*2") + "[vout]")
+    graph.append("[vj]" + chain(pre_vf, captions, "scale=trunc(iw/2)*2:trunc(ih/2)*2")
+                 + "[vout]")
     cmd += ["-filter_complex", ";".join(graph), "-map", "[vout]"]
     if audio:
         cmd += ["-map", "[aj]", "-c:a", "aac", "-b:a", "192k"]
@@ -469,7 +472,7 @@ def build_clip_command(ffmpeg, src, dst, sections, has_audio, pre_vf=""):
     return cmd
 
 
-def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
+def build_sequence_command(ffmpeg, clips, dst, width, height, fps, crop=None):
     """Build the ffmpeg command line to join several clips (from different files) into
     one MP4 of width x height at fps, one after another.
 
@@ -477,6 +480,9 @@ def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
     is how long it shows), sound (use the file's sound), has_audio and image. Each clip
     is scaled to fit the frame (black bars around it if its shape differs); clips with
     no sound get silence, so the sound stays in step with the picture.
+    crop (w, h, x, y), in pixels of that frame (even numbers), keeps just that part of it.
+    A clip's "captions" (optional) is a filter drawing its captions, timed from its start,
+    on the finished (cropped) frame.
     """
     cmd = [ffmpeg, "-hide_banner", "-y", "-nostats", "-loglevel", "error",
            "-progress", "pipe:1"]
@@ -485,6 +491,8 @@ def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
     fit = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=bicubic,"
            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,"
            f"fps={fps},format=yuv420p")
+    if crop:
+        fit += ",crop={}:{}:{}:{}".format(*crop)
     for i, clip in enumerate(clips):
         length = max(0.04, clip["end"] - clip["start"])
         if clip["image"]:
@@ -499,7 +507,9 @@ def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
         else:
             cut = f"trim=start={origin:.6f}:end={origin + length:.6f},setpts=PTS-STARTPTS"
         # tpad holds the last frame if the file's picture ends a little early
-        graph.append(f"[{i}:v:0]{cut},{fit},tpad=stop_mode=clone:stop_duration={length:.3f},"
+        drawn = f",{clip['captions']}" if clip.get("captions") else ""
+        graph.append(f"[{i}:v:0]{cut},{fit}{drawn},"
+                     f"tpad=stop_mode=clone:stop_duration={length:.3f},"
                      f"trim=end={length:.3f}[v{i}]")
         stereo = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
         if clip["sound"] and clip["has_audio"] and not clip["image"]:

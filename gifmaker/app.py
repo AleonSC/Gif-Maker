@@ -7,7 +7,6 @@ import queue
 import random
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -19,7 +18,11 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from . import ffmpeg_tools as ff
 from . import downloader
+from . import captions
 from . import files
+from . import markers
+from .markers_window import MarkersWindow, ask_and_add
+from .captions_window import CaptionsWindow
 from . import picture_edit as pe
 from . import raw_photos
 from . import single_instance
@@ -30,6 +33,7 @@ from . import updater
 from . import ui_thread
 from .export_dialog import ANIMATION_DEFAULTS, ExportDialog
 from .file_browser import FileBrowser
+from .frame_picker import FramePicker
 from .grid_player import GridPlayer
 from .link_dialog import LinkDialog
 from .rename_tool import RenameTool
@@ -75,6 +79,7 @@ MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | ff.IMAGE_EXTENSIONS  # what folder browsin
 # Keyboard shortcuts are ignored while one of these has focus.
 _NO_SHORTCUT_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Button, ttk.Checkbutton)
 # The arrow keys go between files unless a box is being typed in (a focused button is fine).
+SHIFT = 0x1  # Tk's event.state bit for the Shift key
 _TYPING_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox)
 
 
@@ -116,6 +121,7 @@ class GifMakerApp:
         self.fullscreen = False
         self.grid_window = None
         self.rename_window = None
+        self.markers_window = None
         self.recorder_window = None
         saved_key = theme.load_setting("screenshot_key", None)
         self.screenshot_key = saved_key if hotkey.valid(saved_key) else None
@@ -162,6 +168,12 @@ class GifMakerApp:
         self.autoplay = self._setting_var("autoplay", False)
         self.one_window = self._setting_var("one_window", True)
         self.loop_video = self._setting_var("loop_video", False)
+        self.show_captions = self._setting_var("captions_show", True)
+        self.burn_captions = self._setting_var("captions_burn", False)
+        self.captions = []  # the open video's: [(start, end, text)]
+        self.caption_job = None  # captions.Job making captions in the background
+        self.captions_window = None
+        self.after_save = {}  # saved path -> what to do once it's saved
         self.dark_mode = tk.BooleanVar(value=theme.dark)
         self.sound = tk.BooleanVar(value=True)
         self.play_speed = tk.StringVar(value="1\u00D7")
@@ -289,6 +301,9 @@ class GifMakerApp:
                     self.grid_window.remove(tile)
         if self.sequence_window is not None:
             self.sequence_window.uses(matches)
+        job = self.caption_job
+        if job and matches(job.path):  # (what's done is kept, and found again by Continue)
+            job.cancel()
         if not self.video_path or not matches(self.video_path):
             return lambda mapping: None
         path, position = self.video_path, self.position.get()
@@ -487,6 +502,7 @@ class GifMakerApp:
             self.sequence_window.cancel_requested = True
             self.sequence_window.busy = False
             self.sequence_window.close()
+        captions.stop_all()  # whisper mustn't carry on after GifMaker has gone
         self.screenshot_hotkey.clear()
         self.player.close()
         self.root.destroy()
@@ -600,13 +616,25 @@ class GifMakerApp:
             text="Open a video, or drag and drop one here.")
         self.canvas_img = self.canvas.create_image(PREVIEW_W // 2, PREVIEW_H // 2)
         self.zoom_text = self.canvas.create_text(10, 8, anchor="nw", fill="#dddddd", text="")
+        # The caption: white words over black copies of them, so it reads on anything.
+        self.caption_items = [self.canvas.create_text(0, 0, anchor="s", justify="center",
+                                                      fill="black", text="")
+                              for _ in range(8)]
+        self.caption_items.append(self.canvas.create_text(0, 0, anchor="s", justify="center",
+                                                          fill="white", text=""))
+        self.caption_shown = None
 
         # Timeline across the full width, with the time and fullscreen on the right.
         scrub = self.scrub_bar = ttk.Frame(main)
         self.timeline = Timeline(scrub, on_seek=self._on_drag, on_seek_end=self._settle,
-                                 on_marker=self._on_marker, on_section=self._select_section)
+                                 on_marker=self._on_marker, on_section=self._select_section,
+                                 on_flag=self._goto_flag,
+                                 on_hover=lambda t, x: self.frame_picker.hover(t, x))
         self.timeline.pack(side="left", fill="x", expand=True)
+        # Resting the mouse on the timeline slides up the frames around that point.
+        self.frame_picker = FramePicker(main, self, self.timeline)
         self.position.trace_add("write", lambda *_: self.timeline.set_position(self.position.get()))
+        self.position.trace_add("write", lambda *_: self._show_caption(self.position.get()))
         self.pos_label = ttk.Label(scrub, width=19, anchor="e")
         self.pos_label.pack(side="left", padx=(6, 0), anchor="n", pady=(4, 0))
         fs = ttk.Button(scrub, text="⛶", width=3, command=self.toggle_fullscreen)
@@ -684,13 +712,13 @@ class GifMakerApp:
         edit = self.edit_frame = ttk.Frame(main)
         edit.columnconfigure(1, weight=1)
         rows = []
-        for r, heading in enumerate(("CLIP", "SECTIONS")):
+        for r, heading in enumerate(("CLIP", "SECTIONS", "MARKERS", "CAPTIONS")):
             ttk.Label(edit, text=heading, style="Section.TLabel", width=10).grid(
                 row=r, column=0, sticky="w", padx=(0, 12), pady=3)
             row = ttk.Frame(edit)
             row.grid(row=r, column=1, sticky="ew", pady=3)
             rows.append(row)
-        clip, sec = rows
+        clip, sec, marks, caps = rows
 
         for text, var, tip in (
                 ("Start", self.start_text, "green marker; or press [ at the playhead"),
@@ -713,6 +741,38 @@ class GifMakerApp:
         self.clear_sections_btn.pack(side="left", padx=(4, 10))
         self.section_label = ttk.Label(sec, style="Muted.TLabel", width=1)
         self.section_label.pack(side="left", fill="x", expand=True)
+
+        button = ttk.Button(marks, text="+ Marker", command=self.add_marker)
+        button.pack(side="left")
+        Tooltip(button, "Put a marker with a note at the playhead  (M). It's kept with the "
+                        "video, so it's there whenever you open it again.")
+        button = ttk.Button(marks, text="List...", command=self.show_markers)
+        button.pack(side="left", padx=(4, 10))
+        Tooltip(button, "All this video's markers: click one to jump to it, or change or "
+                        "delete it  (Shift+M)")
+        self.markers_label = ttk.Label(marks, style="Muted.TLabel", width=1)
+        self.markers_label.pack(side="left", fill="x", expand=True)
+
+        self.caption_btn = ttk.Button(caps, text="Make captions", width=16,
+                                      command=self.caption_button)
+        self.caption_btn.pack(side="left")
+        Tooltip(self.caption_btn, lambda: self._caption_tip())
+        b = ttk.Button(caps, text="List...", command=self.show_captions_list)
+        b.pack(side="left", padx=(4, 0))
+        Tooltip(b, "All the captions: search them, click one to jump to it, fix their words")
+        b = ttk.Button(caps, text="Export .srt...", command=self.export_srt)
+        b.pack(side="left", padx=(4, 0))
+        Tooltip(b, "Save the captions as a subtitle file (.srt) that other players can show")
+        b = ttk.Checkbutton(caps, text="Show", variable=self.show_captions,
+                            command=lambda: self._show_caption(self.position.get()))
+        b.pack(side="left", padx=(10, 0))
+        Tooltip(b, "Show the captions over the video as it plays")
+        b = ttk.Checkbutton(caps, text="Burn into saves", variable=self.burn_captions)
+        b.pack(side="left", padx=(4, 10))
+        Tooltip(b, "Draw the captions into the picture of the GIFs and videos you save "
+                   "(Make GIF, Save video, and Timeline edit)")
+        self.captions_label = ttk.Label(caps, style="Muted.TLabel", width=1)
+        self.captions_label.pack(side="left", fill="x", expand=True)
 
         # Turning and cropping a picture (shown in place of the clip rows).
         pic = self.pic_bar = ttk.Frame(main)
@@ -786,6 +846,10 @@ class GifMakerApp:
         self._bind_editor("<Shift-Right>", lambda e: self._key_step(e, "+f"))
         self._bind_editor("<bracketleft>", lambda e: self._key_set(e, self.set_start))
         self._bind_editor("<bracketright>", lambda e: self._key_set(e, self.set_end))
+        # (With Caps Lock on, a plain M arrives as "M": only Shift opens the list.)
+        self._bind_editor("<m>", lambda e: self._key_marker(e, self.add_marker))
+        self._bind_editor("<M>", lambda e: self._key_marker(
+            e, self.show_markers if e.state & SHIFT else self.add_marker))
         self._bind_editor("<Prior>", lambda e: self._key_set(e, lambda: self.open_neighbour(-1)))
         self._bind_editor("<Next>", lambda e: self._key_set(e, lambda: self.open_neighbour(1)))
         self._bind_editor("<Delete>", lambda e: self._key_set(e, self.delete_file))
@@ -1011,6 +1075,7 @@ class GifMakerApp:
         self.file_label.config(text=os.path.basename(path), style="Title.TLabel")
         self.file_info.config(text="  \u00B7  ".join(details))
         self.timeline.set_duration(duration)
+        self._markers_changed()
         self.video_token += 1
         self.shown_t = None
         if not self.is_image:
@@ -1388,6 +1453,8 @@ class GifMakerApp:
         if (event.width, event.height) == (self.view_w, self.view_h):
             return
         self.view_w, self.view_h = event.width, event.height
+        self.caption_shown = None  # placed for the new size
+        self._show_caption(self.position.get())
         self.canvas.coords(self.canvas_img, event.width // 2, event.height // 2)
         self.canvas.coords(self.canvas_text, event.width // 2, event.height // 2)
         if self.resize_job:
@@ -1627,6 +1694,7 @@ class GifMakerApp:
         self.start_text.set(ff.format_time(0))
         self.end_text.set(ff.format_time(0))
         self.timeline.set_duration(0)
+        self._markers_changed()
         self._update_nav()
         self.status.set("")
 
@@ -2330,6 +2398,258 @@ class GifMakerApp:
                 self._sections_changed()
         self._update_length()
 
+    # ----------------------------------------------------------- markers
+    def _key_marker(self, event, fn):
+        if isinstance(event.widget, _TYPING_WIDGETS):
+            return None
+        if sort_keys.key_name(event) in self.sort_keys:  # a sort key wins
+            return self._key_sort(event)
+        fn()
+        return "break"
+
+    def add_marker(self):
+        if not self.video_path or self.is_image:
+            return
+        t = self.position.get()
+        if ask_and_add(self.root, self.video_path, t, self._markers_changed):
+            self.status.set(f"Marker added at {ff.format_time(t)}")
+            if self.markers_window is not None:
+                self.markers_window.reload(t)
+
+    def show_markers(self):
+        if self.markers_window is not None and self.markers_window.winfo_exists():
+            self.markers_window.reload()
+            self.markers_window.deiconify()
+            self.markers_window.lift()
+            return
+        self.markers_window = MarkersWindow(
+            self.root, path=lambda: None if self.is_image else self.video_path,
+            position=self.position.get, seek=self._goto_time, changed=self._markers_changed)
+        self.markers_window.bind("<Destroy>", lambda e: e.widget is self.markers_window and
+                                 setattr(self, "markers_window", None), add="+")
+
+    def _goto_time(self, t):
+        if self.video_path and not self.is_image:
+            self._seek(t)
+
+    def _goto_flag(self, i):
+        flags = self.timeline.flags
+        if i < len(flags):
+            self._goto_time(flags[i][0])
+
+    def _markers_changed(self):
+        """The open video's markers changed (or another video opened): redraw them."""
+        self.frame_picker.hide()  # (its frames may be another video's)
+        path = self.video_path if self.video_path and not self.is_image else None
+        self._captions_changed()
+        flags = markers.get(path)
+        self.timeline.set_flags(flags)
+        n = len(flags)
+        self.markers_label.config(text=(
+            f"{n} marker{'s' * (n != 1)}. Click a blue flag under the timeline to jump to it, "
+            "or hover over it to read its note." if n else
+            "None. Mark moments with a note (M); they're kept with the video."))
+        window = self.markers_window
+        if window is not None and window.winfo_exists() and window.shown_path != path:
+            window.reload()
+
+    # ---------------------------------------------------------- captions
+    def _caption_path(self):
+        return self.video_path if self.video_path and not self.is_image else None
+
+    def _caption_model(self):
+        return theme.load_setting("captions_model", captions.DEFAULT_MODEL)
+
+    def _caption_language(self):
+        return captions.LANGUAGES.get(theme.load_setting("captions_language", "Detect it"),
+                                      "auto")
+
+    def _caption_tip(self):
+        job = self.caption_job
+        if job and job.path == self._caption_path():
+            return "Stop making captions. What's done is kept: Make captions carries on " \
+                   "from there."
+        label = self._caption_model()
+        tip = ("Turn the speech into captions, on this computer (nothing is uploaded). "
+               "Long videos are done a few minutes at a time, so you can stop and carry on "
+               "later.")
+        if not captions.ready(label):
+            mb = captions.model_choice(label)[1]
+            tip += f"\n\nThe first time, it downloads the speech model ({mb} MB)."
+        tip += "\n\nModel and language: Settings › Captions"
+        return tip
+
+    def caption_button(self):
+        path = self._caption_path()
+        if not path:
+            return
+        job = self.caption_job
+        if job and job.path == path:
+            job.cancel()
+            self.captions_label.config(text="Stopping...")
+            return
+        if job:
+            messagebox.showinfo("Captions", "Captions are being made for "
+                                f"{os.path.basename(job.path)}. Wait for it, or open it "
+                                "and stop it.")
+            return
+        if self.has_audio is False:
+            self.captions_label.config(text="This video has no sound to make captions from.")
+            return
+        if self.captions and not messagebox.askyesno(
+                "Make captions again", "Make this video's captions again? The ones it has "
+                "(with any changes you made) are replaced."):
+            return
+        try:
+            st = os.stat(path)
+            stamp = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        self.caption_job = captions.Job(
+            self.ffmpeg, path, self._caption_model(), self._caption_language(),
+            lambda text, f: ui_thread.call(lambda: self._caption_progress(path)),
+            lambda segs, lang, err: ui_thread.call(
+                lambda: self._captions_made(path, segs, lang, err, stamp)))
+        self._captions_changed()
+
+    def _caption_progress(self, path):
+        job = self.caption_job
+        if job and path == self._caption_path() and not job.cancel_requested:
+            self.captions_label.config(text=job.status)
+
+    def _captions_made(self, path, segments, lang, err, stamp=None):
+        self.caption_job = None
+        if not os.path.exists(path) and stamp:  # renamed or moved outside GifMaker meanwhile
+            path = files.find_by_stamp(os.path.dirname(path), stamp) or path
+        name = os.path.basename(path)
+        if err == "cancelled":
+            msg = f"Stopped making captions for {name}. Make captions carries on from there."
+        elif err:
+            msg = f"Couldn't make captions for {name}."
+            messagebox.showerror("Captions", f"{msg}\n\n{err[-1500:]}")
+        else:
+            captions.put(path, segments, lang, captions.model_choice(self._caption_model())[0])
+            msg = (f"Made {len(segments)} captions for {name}." if segments else
+                   f"No speech was found in {name}.")
+        self.status.set(msg)
+        self._captions_changed()
+        if err == "cancelled" and path == self._caption_path():
+            self.captions_label.config(text=msg)
+
+    def _captions_changed(self):
+        """The open video's captions changed (or another video opened)."""
+        path = self._caption_path()
+        self.captions = captions.get(path)
+        self.caption_shown = None
+        self._show_caption(self.position.get())
+        job = self.caption_job
+        if job and job.path == path:
+            self.caption_btn.config(text="■ Stop")
+            self.captions_label.config(text=job.status)
+        else:
+            left = captions.unfinished(path, self._caption_model(),
+                                       self._caption_language()) if path else None
+            if left is not None and not self.captions:
+                self.caption_btn.config(text=f"Continue ({left * 100:.0f}%)")
+            else:
+                self.caption_btn.config(text="Make again" if self.captions else "Make captions")
+            if self.captions:
+                n, lang = len(self.captions), (captions.info(path) or {}).get("lang")
+                self.captions_label.config(text=f"{n} caption{'s' * (n != 1)}"
+                                                + (f" ({lang})" if lang else "")
+                                                + ". Kept with the video.")
+            elif job:
+                self.captions_label.config(text=f"Making captions for "
+                                                f"{os.path.basename(job.path)}...")
+            else:
+                self.captions_label.config(text="None. Make captions turns the speech into "
+                                                "text, on this computer.")
+        window = self.captions_window
+        if window is not None and window.winfo_exists() and window.shown_path != path:
+            window.reload()
+
+    def _show_caption(self, t):
+        seg = captions.at(self.captions, t) if self.show_captions.get() and \
+            self.captions and not self.is_image else None
+        window = self.captions_window
+        if window is not None and seg is not None:
+            try:
+                window.show_time(t)
+            except tk.TclError:
+                pass
+        if seg is self.caption_shown:
+            return
+        self.caption_shown = seg
+        text = seg[2] if seg else ""
+        w, h = max(100, self.canvas.winfo_width()), max(60, self.canvas.winfo_height())
+        size = max(11, min(30, round(h * 0.045)))
+        font = ("Segoe UI", size, "bold")
+        x, y = w // 2, h - max(8, round(h * 0.05))
+        d = max(1, size // 10)
+        offsets = [(-d, -d), (0, -d), (d, -d), (-d, 0), (d, 0), (-d, d), (0, d), (d, d), (0, 0)]
+        for item, (dx, dy) in zip(self.caption_items, offsets):
+            self.canvas.coords(item, x + dx, y + dy)
+            self.canvas.itemconfigure(item, text=text, font=font, width=int(w * 0.86))
+            self.canvas.tag_raise(item)
+
+    def show_captions_list(self):
+        if self.captions_window is not None and self.captions_window.winfo_exists():
+            self.captions_window.reload()
+            self.captions_window.deiconify()
+            self.captions_window.lift()
+            return
+        self.captions_window = CaptionsWindow(self.root, path=self._caption_path,
+                                              seek=self._goto_time,
+                                              changed=self._captions_changed)
+        self.captions_window.bind("<Destroy>", lambda e: e.widget is self.captions_window and
+                                  setattr(self, "captions_window", None), add="+")
+
+    def export_srt(self):
+        path = self._caption_path()
+        if not path or not self.captions:
+            self.status.set("This video has no captions yet: Make captions first.")
+            return
+        dst = filedialog.asksaveasfilename(
+            title="Save captions as", defaultextension=".srt",
+            initialfile=os.path.splitext(os.path.basename(path))[0] + ".srt",
+            initialdir=os.path.dirname(path), filetypes=[("Subtitles", "*.srt")])
+        if not dst:
+            return
+        try:
+            with open(dst, "w", encoding="utf-8") as f:
+                f.write(captions.to_srt(self.captions))
+        except OSError as e:
+            messagebox.showerror("Couldn't save", str(e))
+            return
+        self.status.set(f"Saved {dst}")
+
+    def _burn(self, pieces, transform, speed=1.0):
+        """The filter that draws the captions over pieces, or "" (not wanted / none)."""
+        if not self.burn_captions.get() or not self.captions:
+            return ""
+        size = pe.edited_size(self.video_width, self.video_height, transform)
+        return captions.write_burn_files(self.captions, pieces, size, speed)
+
+    def _keep_with_save(self, dst, pieces):
+        """Once dst (made of pieces of the open video, joined) is saved, give it the
+        markers and captions of those pieces."""
+        marks = markers.get(self.video_path)
+        # (Captions drawn into the picture aren't kept as well: they'd show twice.)
+        caps = [] if self.burn_captions.get() else list(self.captions)
+
+        def carry():
+            offset, out_marks, out_caps = 0.0, [], []
+            for start, end in pieces:
+                out_marks += [(offset + t - start, text) for t, text in marks
+                              if start <= t < end]
+                out_caps += [(offset + max(s, start) - start, offset + min(e, end) - start, x)
+                             for s, e, x in caps if e > start and s < end]
+                offset += end - start
+            markers.put(dst, out_marks)
+            captions.put(dst, out_caps)
+
+        self.after_save[os.path.normcase(os.path.abspath(dst))] = carry
+
     # ---------------------------------------------------------- sections
     def _section_button(self):
         if self.is_image:
@@ -2446,7 +2766,8 @@ class GifMakerApp:
         def render(transform, start, end, dst, o):
             return ff.build_animation_command(
                 self.ffmpeg, path, dst, start, end, o["fps"], o["width"], o["speed"], o["fmt"],
-                o["direction"], o["colors"], o["loop"], pre_vf=ff.transform_filters(**transform))
+                o["direction"], o["colors"], o["loop"], pre_vf=ff.transform_filters(**transform),
+                captions=self._burn([(start, end)], transform))
 
         # The options start as they were last time; the length limit is checked there.
         ExportDialog(self, "gif", self.transform,
@@ -2561,12 +2882,18 @@ class GifMakerApp:
             if targets is None:
                 return
             jobs = [(ff.build_clip_command(self.ffmpeg, self.video_path, path, [sec],
-                                           self.has_audio, pre_vf=vf), sec[1] - sec[0], path)
+                                           self.has_audio, pre_vf=vf,
+                                           captions=self._burn([sec], transform)),
+                     sec[1] - sec[0], path)
                     for sec, path in zip(sections, targets)]
+            for sec, path in zip(sections, targets):
+                self._keep_with_save(path, [sec])
         else:
             jobs = [(ff.build_clip_command(self.ffmpeg, self.video_path, dst, sections,
-                                           self.has_audio, pre_vf=vf),
+                                           self.has_audio, pre_vf=vf,
+                                           captions=self._burn(sections, transform)),
                      sum(e - s for s, e in sections), dst)]
+            self._keep_with_save(dst, sections)
         self._run(jobs, "Video")
 
     # -------------------------------------------------------------- save
@@ -2626,6 +2953,11 @@ class GifMakerApp:
     def _done(self, err, saved, what):
         """Report how a save went; `saved` lists the files that were finished."""
         self._set_busy(False)
+        carry, self.after_save = self.after_save, {}
+        for path in saved:
+            fn = carry.get(os.path.normcase(os.path.abspath(path)))
+            if fn:
+                fn()
         if err == "cancelled":
             self.status.set("Cancelled." + (f" {len(saved)} file(s) were saved first." if saved else ""))
             return
