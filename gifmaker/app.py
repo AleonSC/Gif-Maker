@@ -109,6 +109,7 @@ class GifMakerApp:
         self.video_token = 0  # bumped per opened video so stale work is ignored
         self.preview_image = None
         self.shown_t = None  # video time of the frame currently in the preview
+        self.peek_t = None  # a frame picker frame shown in the preview without going there
         self.thumbs = []  # (seconds, rgb24 bytes), filled in by a background thread
         self.thumbs_done = False
         self.thumb_size = (0, 0)
@@ -720,14 +721,19 @@ class GifMakerApp:
             rows.append(row)
         clip, sec, marks, caps = rows
 
-        for text, var, tip in (
-                ("Start", self.start_text, "green marker; or press [ at the playhead"),
-                ("End", self.end_text, "red marker; or press ] at the playhead")):
+        for text, var, tip, go, key in (
+                ("Start", self.start_text, "green marker; or press [ at the playhead",
+                 self.goto_start, "Home"),
+                ("End", self.end_text, "red marker; or press ] at the playhead",
+                 self.goto_end, "End")):
             ttk.Label(clip, text=text).pack(side="left", padx=(0, 4))
             entry = ttk.Entry(clip, textvariable=var, width=10)
-            entry.pack(side="left", padx=(0, 12))
+            entry.pack(side="left", padx=(0, 2))
             entry.bind("<Return>", lambda e, v=var: self.goto(v))
             Tooltip(entry, f"Seconds or m:ss.sss (Enter jumps there). Or drag the {tip}.")
+            button = ttk.Button(clip, text="Go", width=4, command=go)
+            button.pack(side="left", padx=(0, 12))
+            Tooltip(button, f"Move the playhead to the {text.lower()} marker  ({key})")
         self.length_label = ttk.Label(clip)
         self.length_label.pack(side="left")
         for var in (self.start_text, self.end_text):
@@ -846,6 +852,8 @@ class GifMakerApp:
         self._bind_editor("<Shift-Right>", lambda e: self._key_step(e, "+f"))
         self._bind_editor("<bracketleft>", lambda e: self._key_set(e, self.set_start))
         self._bind_editor("<bracketright>", lambda e: self._key_set(e, self.set_end))
+        self._bind_editor("<Home>", lambda e: self._key_set(e, self.goto_start))
+        self._bind_editor("<End>", lambda e: self._key_set(e, self.goto_end))
         # (With Caps Lock on, a plain M arrives as "M": only Shift opens the list.)
         self._bind_editor("<m>", lambda e: self._key_marker(e, self.add_marker))
         self._bind_editor("<M>", lambda e: self._key_marker(
@@ -1078,6 +1086,7 @@ class GifMakerApp:
         self._markers_changed()
         self.video_token += 1
         self.shown_t = None
+        self.peek_t = None
         if not self.is_image:
             self._build_thumbs()
         self.start_text.set(ff.format_time(0))
@@ -1683,6 +1692,7 @@ class GifMakerApp:
         self.thumbs_done = False
         self.frame_want = None
         self.shown_t = None
+        self.peek_t = None
         self.preview_image = None
         self.canvas.itemconfig(self.canvas_img, image="")
         self.canvas.itemconfig(self.canvas_text, text="Open a video, or drag and drop one here.")
@@ -1944,6 +1954,24 @@ class GifMakerApp:
         if not self.frame_busy:
             self._launch_frame()
 
+    def peek(self, t):
+        """Show the frame at t in the preview without moving there (end_peek puts it back)."""
+        if not self.video_path or self.is_image or self.playing:
+            return
+        self.peek_t = t
+        self.shown_t = None
+        self._request_frame(t, exact=True)
+        self._show_caption(t)
+
+    def end_peek(self, restore=True):
+        if self.peek_t is None:
+            return
+        self.peek_t = None
+        if restore and self.video_path and not self.playing:
+            self.shown_t = None
+            self._request_frame(self.position.get(), exact=True)
+            self._show_caption(self.position.get())
+
     def _launch_frame(self):
         token, path, t, exact = self.frame_want
         self.frame_want = None
@@ -1966,7 +1994,7 @@ class GifMakerApp:
                 self.frame_busy = False
                 if not data or token != self.video_token or self.playing:
                     continue
-                pos = self.position.get()
+                pos = self.peek_t if self.peek_t is not None else self.position.get()
                 if self.shown_t is None or abs(t - pos) <= abs(self.shown_t - pos):
                     try:
                         self._display(tk.PhotoImage(data=data, format="ppm"), t, region)
@@ -2005,6 +2033,7 @@ class GifMakerApp:
             self._start_playback(*rng, clip=True)
 
     def _start_playback(self, start, end, clip):
+        self.peek_t = None
         self.play_clip = clip
         size = self._frame_size()
         fps = min(self.video_fps, MAX_PLAYBACK_FPS)
@@ -2365,6 +2394,20 @@ class GifMakerApp:
         if start >= t:  # before the start marker: move that out of the way
             self.start_text.set(ff.format_time(0))
         self.end_text.set(ff.format_time(t))
+
+    def goto_start(self):
+        """Move the playhead to the start (green) marker."""
+        try:
+            self._goto_time(max(0.0, self._range()[0]))
+        except ValueError:
+            pass
+
+    def goto_end(self):
+        """Move the playhead to the end (red) marker."""
+        try:
+            self._goto_time(min(self._range()[1], self.duration))
+        except ValueError:
+            pass
 
     def _range(self):
         start = ff.parse_time(self.start_text.get())
