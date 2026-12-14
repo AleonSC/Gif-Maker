@@ -163,6 +163,28 @@ class SettingsWindow(tk.Toplevel):
         self._check(p, "Start playing videos as soon as they open (autoplay)", app.autoplay)
         self._check(p, "Start videos over when they reach the end (loop)", app.loop_video)
         self._check(p, "Show the file in its folder after saving", app.show_folder)
+        ttk.Separator(p).pack(fill="x", pady=8)
+        self.gpu_vars = []
+        for name, key, text, tip in (
+                ("gpu_encode", "encode", "Use the NVIDIA graphics card to save and record videos",
+                 "Much quicker saves, and smoother screen recording, with little load on the "
+                 "CPU. Files come out a little bigger at the same quality. Without an NVIDIA "
+                 "card (or if it can't), the CPU does it as before."),
+                ("gpu_decode", "decode", "Use the graphics card to play heavy videos",
+                 "4K, HEVC (H.265), AV1 and VP9 videos are decoded by the graphics card for the "
+                 "preview, playback and scrubbing, so they're smoother. Any graphics card; "
+                 "the CPU takes over if it can't.")):
+            var = _setting_var(tk.BooleanVar, name, True)
+            var.trace_add("write", lambda *_, v=var, k=key: self._gpu_changed(k, v))
+            self.gpu_vars.append(var)
+            self._check(p, text, var, tip)
+
+    def _gpu_changed(self, key, var):
+        from . import ffmpeg_tools as ff
+        try:
+            ff.GPU[key] = bool(var.get())
+        except tk.TclError:
+            pass
 
     def _page_slideshow(self, p):
         from .app import SLIDE_SECONDS  # (here: app imports this module)
@@ -243,9 +265,12 @@ class SettingsWindow(tk.Toplevel):
         self._note(p, "Make captions (in the editor's CAPTIONS row) turns a video's speech into "
                       "captions with Whisper, on this computer: nothing is uploaded. The speech "
                       "model is downloaded the first time it's used.")
-        self._choice_row(p, "Speech model", model, list(captions.MODELS), width=26,
-                         tip="Small: better words (466 MB download). Base: about twice as "
-                             "fast, with more mistakes (142 MB).")
+        self._choice_row(p, "Speech model", model, list(captions.MODELS), width=34,
+                         tip="Bigger models get more words right but are slower (the "
+                             "download is once). Small: 466 MB. Base: about twice as fast, "
+                             "with more mistakes (142 MB). Medium (1.5 GB) and Large v3 Turbo "
+                             "(1.6 GB): more accurate, quick with an NVIDIA graphics card, slow "
+                             "without. Large v3 (3.1 GB): the most accurate, and the slowest.")
         self._choice_row(p, "Language", language, list(captions.LANGUAGES), width=16,
                          tip="The language spoken in the videos. Detect it works it out from "
                              "the first few minutes.")

@@ -283,8 +283,8 @@ class Recording:
                 self.sound, self.sound_error = None, str(e) or e.__class__.__name__
         cmd = [self.ffmpeg, "-hide_banner", "-y", "-thread_queue_size", "512",
                *grab_input(self.area, self.fps, self.mouse),
-               "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
-               self.video]
+               *ff.video_encoder(self.ffmpeg, live=True, size=self.area[2:]),
+               "-pix_fmt", "yuv420p", self.video]
         self.launched = time.time()
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

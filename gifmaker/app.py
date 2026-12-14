@@ -88,6 +88,9 @@ class GifMakerApp:
         self.root = root
         self.ffmpeg = ffmpeg
         ui_thread.start(root)  # background work reports back through this
+        ff.GPU.update(encode=bool(theme.load_setting("gpu_encode", True)),
+                      decode=bool(theme.load_setting("gpu_decode", True)))
+        ff.warm_up(ffmpeg)  # (whether the graphics card can encode, found out once)
         root.title("GifMaker" if __version__ == "dev" else f"GifMaker {__version__}")
         try:
             self.icon = tk.PhotoImage(file=asset("gifmaker.png"))

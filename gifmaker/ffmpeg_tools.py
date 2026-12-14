@@ -82,6 +82,76 @@ PREROLL_FORMATS = {"mpegts", "mpeg", "mpegvideo", "h264", "hevc", "flv"}
 PREROLL = 10.0
 _preroll = {}  # path -> the file's start timestamp, for files that need pre-roll
 
+# ------------------------------------------------------------ graphics card
+# Set from Settings › General. encode: save and record H.264 with the NVIDIA encoder
+# (NVENC) when there is one; decode: let the graphics card decode heavy videos (4K,
+# HEVC, AV1, VP9) for the preview, playback and thumbnails. Either falls back to the
+# CPU by itself if the graphics card can't do it.
+GPU = {"encode": True, "decode": True}
+X264 = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
+X264_LIVE = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18"]
+NVENC = ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19",
+         "-b:v", "0", "-profile:v", "high"]
+NVENC_LIVE = ["-c:v", "h264_nvenc", "-preset", "p3", "-tune", "hq", "-rc", "vbr", "-cq", "19",
+              "-b:v", "0", "-profile:v", "high"]
+NVENC_MAX = 4096  # the largest picture side NVENC takes for H.264
+NVENC_MIN = 160  # (and comfortably above the smallest)
+HEAVY_CODECS = {"hevc", "av1", "vp9", "prores"}
+_nvenc = None  # None: not tried yet; then whether NVENC works on this computer
+_nvenc_lock = threading.Lock()
+_heavy = {}  # path key -> True if the graphics card should decode it
+
+
+def nvenc_works(ffmpeg):
+    """True if this ffmpeg can encode with an NVIDIA card here (tried once: about half a
+    second, so warm_up does it at start)."""
+    global _nvenc
+    with _nvenc_lock:
+        if _nvenc is None:
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                     "color=c=black:s=256x256:r=30:d=0.2", *NVENC, "-pix_fmt", "yuv420p",
+                     "-f", "null", "-"],
+                    capture_output=True, timeout=20, creationflags=_NO_WINDOW)
+                _nvenc = proc.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                _nvenc = False
+        return _nvenc
+
+
+def warm_up(ffmpeg):
+    """Find out in the background whether the graphics card can encode."""
+    threading.Thread(target=nvenc_works, args=(ffmpeg,), daemon=True).start()
+
+
+def video_encoder(ffmpeg, live=False, size=None):
+    """The ffmpeg arguments for H.264 video: NVENC when it's on and works (and the picture,
+    (width, height) if known, is a size it takes), else x264. live: for recording."""
+    ok = GPU["encode"] and nvenc_works(ffmpeg) and \
+        (size is None or (NVENC_MIN <= min(size) and max(size) <= NVENC_MAX))
+    if live:
+        return list(NVENC_LIVE if ok else X264_LIVE)
+    return list(NVENC if ok else X264)
+
+
+def _on_cpu(cmd):
+    """cmd with its NVENC arguments swapped for x264's (or None if it has none)."""
+    for gpu, cpu in ((NVENC, X264), (NVENC_LIVE, X264_LIVE)):
+        for i in range(len(cmd) - len(gpu) + 1):
+            if cmd[i:i + len(gpu)] == gpu:
+                return cmd[:i] + cpu + cmd[i + len(gpu):]
+    return None
+
+
+def _hw(path):
+    """Arguments (before -i) to decode path on the graphics card, if it should be."""
+    return ["-hwaccel", "auto"] if GPU["decode"] and _heavy.get(_key(path)) else []
+
+
+def _hw_failed(path):
+    _heavy[_key(path)] = False  # (the CPU from now on)
+
 
 def _key(path):
     return os.path.normcase(os.path.abspath(path))
@@ -155,6 +225,11 @@ def probe(ffmpeg, path):
         # squash it.
         width, height = _decoded_size(ffmpeg, path) or (width, height)
     has_audio = any("Audio:" in l for l in info.splitlines())
+    m = re.search(r"Video:\s*(\w+)", video_line)
+    codec = m.group(1).lower() if m else ""
+    if _heavy.get(_key(path)) is not False:  # (not if the graphics card failed on it)
+        _heavy[_key(path)] = not is_image(path) and (
+            codec in HEAVY_CODECS or max(width, height) >= 2560 or min(width, height) >= 1440)
     m = re.search(r"Input #0, (.+?), from ", info)
     formats = set(m.group(1).split(",")) if m else set()
     if formats & PREROLL_FORMATS:
@@ -220,7 +295,8 @@ def chain(*parts):
     return ",".join(p for p in parts if p)
 
 
-def grab_frame(ffmpeg, path, seconds, max_w, max_h, fast=False, pre_vf="", codec="ppm"):
+def grab_frame(ffmpeg, path, seconds, max_w, max_h, fast=False, pre_vf="", codec="ppm",
+               hw=True):
     """Return the frame at `seconds` as PPM (or codec="png") bytes for tk.PhotoImage, or None.
 
     fast=True jumps to the nearest keyframe at or before `seconds` instead of
@@ -231,7 +307,7 @@ def grab_frame(ffmpeg, path, seconds, max_w, max_h, fast=False, pre_vf="", codec
         f"scale='min({max_w},iw)':'min({max_h},ih)'"
         ":force_original_aspect_ratio=decrease"
     )
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *(_hw(path) if hw else [])]
     if fast:
         cmd += ["-noaccurate_seek", "-skip_frame", "nokey"]
         vf += ":flags=fast_bilinear"
@@ -249,6 +325,9 @@ def grab_frame(ffmpeg, path, seconds, max_w, max_h, fast=False, pre_vf="", codec
     ]
     proc = subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
     if proc.returncode != 0 or not proc.stdout:
+        if "-hwaccel" in cmd:  # the graphics card couldn't: the CPU then
+            _hw_failed(path)
+            return grab_frame(ffmpeg, path, seconds, max_w, max_h, fast, pre_vf, codec)
         return grab_frame(ffmpeg, path, seconds, max_w, max_h, pre_vf=pre_vf,
                           codec=codec) if fast else None
     return proc.stdout
@@ -258,11 +337,12 @@ def grab_frames(ffmpeg, path, times, width, height):
     """The frames at each of times, scaled to exactly width x height, as raw RGB bytes
     (one per time), read by a single ffmpeg (starting ffmpeg is the slow part for small
     files). None if that didn't work."""
+    hw = _hw(path)
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
     graph, joined = [], ""
     for i, t in enumerate(times):
         seek, _, origin = _seek(path, t)
-        cmd += [*seek, "-i", _input(path)]
+        cmd += [*hw, *seek, "-i", _input(path)]
         graph.append(f"[{i}:v:0]" + chain(_trim_video(origin), "setpts=PTS-STARTPTS",
                                           f"scale={width}:{height}:flags=area",
                                           "format=rgb24") + f"[f{i}]")
@@ -277,6 +357,9 @@ def grab_frames(ffmpeg, path, times, width, height):
         return None
     size = width * height * 3
     if proc.returncode != 0 or len(proc.stdout) != size * len(times):
+        if hw:
+            _hw_failed(path)
+            return grab_frames(ffmpeg, path, times, width, height)
         return None
     return [proc.stdout[i * size:(i + 1) * size] for i in range(len(times))]
 
@@ -287,13 +370,24 @@ def iter_keyframes(ffmpeg, path, width, height, min_gap, should_stop):
     Only keyframes are decoded, so this is fast even for long videos. Used to
     build the thumbnail cache that makes scrubbing instant.
     """
+    hw = _hw(path)
+    got = 0
+    for item in _iter_keyframes(ffmpeg, path, width, height, min_gap, should_stop, hw):
+        got += 1
+        yield item
+    if hw and not got and not should_stop():  # the graphics card couldn't: the CPU then
+        _hw_failed(path)
+        yield from _iter_keyframes(ffmpeg, path, width, height, min_gap, should_stop, [])
+
+
+def _iter_keyframes(ffmpeg, path, width, height, min_gap, should_stop, hw):
     vf = (
         f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{min_gap:.3f})',"
         f"scale={width}:{height}:flags=fast_bilinear,showinfo"
     )
     proc = subprocess.Popen(
         [
-            ffmpeg, "-hide_banner", "-nostats", "-skip_frame", "nokey",
+            ffmpeg, "-hide_banner", "-nostats", *hw, "-skip_frame", "nokey",
             "-i", path, "-an", "-sn", "-dn", "-vf", vf, "-vsync", "passthrough",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
         ],
@@ -465,7 +559,7 @@ def build_clip_command(ffmpeg, src, dst, sections, has_audio, pre_vf="", caption
     if audio:
         cmd += ["-map", "[aj]", "-c:a", "aac", "-b:a", "192k"]
     cmd += [
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+        *video_encoder(ffmpeg), "-pix_fmt", "yuv420p",
         "-movflags", "+faststart", *MUXING_QUEUE,
         dst,
     ]
@@ -524,8 +618,8 @@ def build_sequence_command(ffmpeg, clips, dst, width, height, fps, crop=None):
         joined += f"[v{i}][a{i}]"
     graph.append(f"{joined}concat=n={len(clips)}:v=1:a=1[vout][aout]")
     cmd += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-r", str(fps), "-c:a", "aac", "-b:a", "192k",
+            *video_encoder(ffmpeg, size=(crop[0], crop[1]) if crop else (width, height)),
+            "-pix_fmt", "yuv420p", "-r", str(fps), "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart", *MUXING_QUEUE, dst]
     return cmd
 
@@ -534,8 +628,20 @@ def run_with_progress(cmd, output_seconds, on_progress=None, should_cancel=None)
     """Run a command from build_animation_command or build_clip_command, reporting
     progress in 0..1. The output file is the last argument.
 
-    Returns None on success, "cancelled" if cancelled, or an error message.
+    Returns None on success, "cancelled" if cancelled, or an error message. A video
+    the graphics card couldn't encode (a size it doesn't take, say) is made again on
+    the CPU.
     """
+    err = _run_with_progress(cmd, output_seconds, on_progress, should_cancel)
+    cpu = _on_cpu(cmd) if err and err != "cancelled" else None
+    if cpu:
+        if on_progress:
+            on_progress(0.0)
+        err = _run_with_progress(cpu, output_seconds, on_progress, should_cancel)
+    return err
+
+
+def _run_with_progress(cmd, output_seconds, on_progress=None, should_cancel=None):
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -594,7 +700,7 @@ def open_raw_stream(ffmpeg, path, start, width, height, fps, duration=None,
     pre_vf goes before the speed and frame-rate change, post_vf after them.
     """
     seek, pre, origin = _seek(path, start)
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *seek]
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *_hw(path), *seek]
     if duration is not None:
         cmd += ["-t", f"{duration + pre:.3f}"]
     setpts = f"setpts=PTS/{speed}" if speed != 1.0 else ""
