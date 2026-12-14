@@ -240,7 +240,6 @@ class SettingsWindow(tk.Toplevel):
         language = _setting_var(tk.StringVar, "captions_language", "Detect it")
         if language.get() not in captions.LANGUAGES:
             language.set("Detect it")
-        self.caption_vars = (model, language)
         self._note(p, "Make captions (in the editor's CAPTIONS row) turns a video's speech into "
                       "captions with Whisper, on this computer: nothing is uploaded. The speech "
                       "model is downloaded the first time it's used.")
@@ -250,6 +249,19 @@ class SettingsWindow(tk.Toplevel):
         self._choice_row(p, "Language", language, list(captions.LANGUAGES), width=16,
                          tip="The language spoken in the videos. Detect it works it out from "
                              "the first few minutes.")
+        fast = _setting_var(tk.BooleanVar, "captions_fast", True)
+        self._check(p, "Fast (2-3 times quicker, a few more mistakes)", fast,
+                    tip="Whisper makes one guess at each word instead of weighing up five.")
+        gpu = _setting_var(tk.BooleanVar, "captions_gpu", True)
+        if captions.has_nvidia():
+            self._check(p, "Use the NVIDIA graphics card (many times faster)", gpu,
+                        tip=f"Downloads the graphics card version the first time "
+                            f"({captions.WHISPER_GPU_MB} MB). If it doesn't work on this "
+                            "computer, the CPU is used instead.")
+        self.caption_vars = (model, language, fast, gpu)
+        self._note(p, "Parts of the video with no speech (music, silence) are skipped, and "
+                      "the CPU's cores are all used, at low priority so the rest of the "
+                      "computer stays smooth.")
         self._note(p, "Long videos are done a few minutes at a time. Stopping keeps what's "
                       "done, and Make captions carries on from there (also after closing "
                       "GifMaker).")

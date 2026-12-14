@@ -13,6 +13,10 @@ carries on from there next time. The language found in the first piece is used f
 the rest, and each piece is given the end of the text before it, so the wording
 carries on across the joins.
 
+Speed: parts with no speech are skipped (Silero VAD, built into whisper.cpp), every CPU
+core is used (at low priority), Fast makes one guess at a time instead of weighing five,
+and with an NVIDIA card the CUDA build is fetched and used (the CPU one if it fails).
+
 Captions are kept by filestore (by the video's path, size and modified time, so they
 follow it when it's renamed or moved), with the text itself in a file of its own in
 %APPDATA%\\GifMaker\\captions. Export .srt writes a standard subtitle file.
@@ -42,6 +46,16 @@ WHISPER_VERSION = "v1.9.2"
 WHISPER_ZIP = (f"https://github.com/ggml-org/whisper.cpp/releases/download/"
                f"{WHISPER_VERSION}/whisper-bin-x64.zip")
 WHISPER_SHA256 = "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a"
+# The same release built for NVIDIA graphics cards (CUDA 12.4; it brings the CUDA
+# libraries with it, hence the size). Only fetched when there's an NVIDIA card.
+WHISPER_GPU_ZIP = (f"https://github.com/ggml-org/whisper.cpp/releases/download/"
+                   f"{WHISPER_VERSION}/whisper-cublas-12.4.0-bin-x64.zip")
+WHISPER_GPU_SHA256 = "443110ddaad70d4290ab2e77179e31cf712035bbc4fad56bb4519a90c917b39c"
+WHISPER_GPU_MB = 640
+# Silero VAD, as whisper.cpp ships it, to find the speech so the rest is skipped.
+VAD_URL = (f"https://raw.githubusercontent.com/ggml-org/whisper.cpp/{WHISPER_VERSION}/"
+           "models/for-tests-silero-v6.2.0-ggml.bin")
+VAD_SHA256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin"
 # label -> (model name, download size in MB, SHA-1 as whisper.cpp's models/README.md gives it)
 MODELS = {
@@ -306,13 +320,28 @@ def model_path(label):
     return os.path.join(_tools_dir(), "models", f"ggml-{model_choice(label)[0]}.bin")
 
 
-def find_whisper():
+_gpu_failed = False
+
+
+def has_nvidia():
+    """True if this computer has an NVIDIA graphics card (its driver is installed)."""
+    if sys.platform != "win32":
+        return False
+    system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    return os.path.exists(os.path.join(system, "nvcuda.dll"))
+
+
+def _whisper_folder(gpu):
+    return os.path.join(_tools_dir(), f"whisper-{'cuda-' if gpu else ''}{WHISPER_VERSION}")
+
+
+def find_whisper(gpu=False):
     """whisper-cli's path, or None if it isn't here yet (see _fetch_whisper)."""
     env = os.environ.get("GIFMAKER_WHISPER")
     if env and os.path.isfile(env):
         return env
     if sys.platform == "win32":
-        folder = os.path.join(_tools_dir(), f"whisper-{WHISPER_VERSION}")
+        folder = _whisper_folder(gpu)
         for found in glob.glob(os.path.join(folder, "**", "whisper-cli.exe"), recursive=True):
             return found
         return None
@@ -374,19 +403,30 @@ def _download(url, dst, what, on_status, cancelled, total_mb, check):
         raise CaptionError(f"Couldn't download {what}: {e}") from e
 
 
-def _fetch_whisper(on_status, cancelled):
-    found = find_whisper()
+def _fetch_whisper(on_status, cancelled, gpu=False):
+    found = find_whisper(gpu)
     if found:
         return found
     if sys.platform != "win32":
         raise CaptionError("Install whisper.cpp's whisper-cli (or set GIFMAKER_WHISPER to it).")
-    folder = os.path.join(_tools_dir(), f"whisper-{WHISPER_VERSION}")
+    folder = _whisper_folder(gpu)
     zip_path = folder + ".zip"
-    _download(WHISPER_ZIP, zip_path, "the speech recogniser (about 8 MB)", on_status,
-              cancelled, 8, ("sha256", WHISPER_SHA256))
+    if gpu:
+        _download(WHISPER_GPU_ZIP, zip_path, f"the graphics card speech recogniser "
+                  f"({WHISPER_GPU_MB} MB)", on_status, cancelled, WHISPER_GPU_MB,
+                  ("sha256", WHISPER_GPU_SHA256))
+    else:
+        _download(WHISPER_ZIP, zip_path, "the speech recogniser (about 8 MB)", on_status,
+                  cancelled, 8, ("sha256", WHISPER_SHA256))
     try:
+        on_status("Unpacking the speech recogniser...", None)
         with zipfile.ZipFile(zip_path) as z:
-            z.extractall(folder)
+            # Only whisper-cli and the libraries it loads (not the other example tools).
+            names = [n for n in z.namelist() if n.lower().endswith(("whisper-cli.exe", ".dll"))
+                     and not n.lower().endswith("sdl2.dll")]
+            z.extractall(folder + ".tmp", members=names)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.replace(folder + ".tmp", folder)
     except (OSError, zipfile.BadZipFile) as e:
         raise CaptionError(f"Couldn't unpack the speech recogniser: {e}") from e
     finally:
@@ -394,10 +434,53 @@ def _fetch_whisper(on_status, cancelled):
             os.remove(zip_path)
         except OSError:
             pass
-    found = find_whisper()
+    found = find_whisper(gpu)
     if not found:
         raise CaptionError("The speech recogniser download didn't have whisper-cli.exe in it.")
     return found
+
+
+def _vad_path():
+    return os.path.join(_tools_dir(), "models", "silero-v6.2.0-ggml.bin")
+
+
+def _fetch_vad(on_status, cancelled):
+    """The speech finder's model (under 1 MB), or None if it can't be had (captions are
+    still made then, only without skipping the parts with no speech)."""
+    path = _vad_path()
+    if not os.path.exists(path):
+        try:
+            _download(VAD_URL, path, "the speech finder (1 MB)", on_status, cancelled, 1,
+                      ("sha256", VAD_SHA256))
+        except CaptionError:
+            return None
+    return path
+
+
+def _threads():
+    """Every CPU core (whisper-cli runs at low priority, so the rest stays smooth).
+    Physical cores where they can be counted: hyper-threads only slow whisper down."""
+    logical = os.cpu_count() or 2
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            n = ctypes.c_ulong(0)
+            ctypes.windll.kernel32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(n))
+            buf = ctypes.create_string_buffer(n.value)
+            if ctypes.windll.kernel32.GetLogicalProcessorInformationEx(0, buf,
+                                                                       ctypes.byref(n)):
+                cores, offset = 0, 0
+                while offset < n.value:  # (each record: Relationship, Size, ...)
+                    size = int.from_bytes(buf.raw[offset + 4:offset + 8], "little")
+                    if size <= 0:
+                        break
+                    cores += 1
+                    offset += size
+                if 0 < cores <= logical:
+                    return cores
+        except (OSError, AttributeError, ValueError):
+            pass
+    return logical
 
 
 def _fetch_model(label, on_status, cancelled):
@@ -523,9 +606,10 @@ def stop_all():
 
 def _run_whisper(cmd, on_progress, cancelled):
     """Run whisper-cli; returns the language it found (or None). Raises on failure."""
+    low = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                             stdin=subprocess.DEVNULL, text=True, errors="replace",
-                            creationflags=_NO_WINDOW)
+                            creationflags=_NO_WINDOW | low)
     _running.add(proc)
     lang, tail = None, []
     stop = threading.Event()
@@ -558,14 +642,25 @@ def _run_whisper(cmd, on_progress, cancelled):
     return lang
 
 
-def make(ffmpeg, path, label, language, on_status, cancelled):
+def make(ffmpeg, path, label, language, on_status, cancelled, fast=True, gpu=False):
     """Transcribe path's speech. Returns [(start, end, text)] and the language.
 
     on_status(text, fraction or None) reports what's happening; cancelled() stops
     it (raising Cancelled; what's done is kept for next time). Raises CaptionError.
+    fast: one guess at a time rather than weighing 5 (2-3 times quicker, a little less
+    accurate). gpu: use the NVIDIA graphics card (falls back to the CPU if it can't).
     """
-    exe = _fetch_whisper(on_status, cancelled)
+    global _gpu_failed
+    exe = cpu_exe = None
+    if gpu and has_nvidia() and not _gpu_failed:
+        try:
+            exe = _fetch_whisper(on_status, cancelled, gpu=True)
+        except CaptionError:
+            exe = None  # (the CPU one does instead)
+    if exe is None:
+        exe = cpu_exe = _fetch_whisper(on_status, cancelled)
     model = _fetch_model(label, on_status, cancelled)
+    vad = _fetch_vad(on_status, cancelled)
     model_name = model_choice(label)[0]
     folder = _work_dir(path)
     os.makedirs(folder, exist_ok=True)
@@ -607,7 +702,9 @@ def make(ffmpeg, path, label, language, on_status, cancelled):
     pieces = state["pieces"]
     total = max(0.001, pieces[-1][1])
     lang = state["lang"] or (None if language == "auto" else language)
-    threads = str(max(1, min(8, (os.cpu_count() or 2) - 1)))
+    threads = str(_threads())
+    options = ["-t", threads] + (["-bs", "1", "-bo", "1"] if fast else []) + \
+        (["--vad", "-vm", vad] if vad else [])
     for k, (a, b) in enumerate(pieces):
         if str(k) in state["done"]:
             continue
@@ -632,11 +729,22 @@ def make(ffmpeg, path, label, language, on_status, cancelled):
         if cut.returncode != 0:
             raise CaptionError(f"Couldn't cut the sound:\n{cut.stderr[-800:]}")
         prev = [t for d in state["done"].values() for _, _, t in d]
-        cmd = [exe, "-m", model, "-f", piece_wav, "-l", lang or "auto", "-t", threads,
-               "-osrt", "-of", out, "-pp", "-ml", str(MAX_LINE), "-sow"]
+        args = ["-m", model, "-f", piece_wav, "-l", lang or "auto", *options,
+                "-osrt", "-of", out, "-pp", "-ml", str(MAX_LINE), "-sow"]
         if prev:  # carry the wording on from the piece before
-            cmd += ["--prompt", " ".join(prev[-3:])[-200:]]
-        found = _run_whisper(cmd, progress, cancelled)
+            args += ["--prompt", " ".join(prev[-3:])[-200:]]
+        try:
+            found = _run_whisper([exe] + args, progress, cancelled)
+        except CaptionError:
+            if cpu_exe is not None:
+                raise
+            # The graphics card build didn't work here (an old driver, say): the CPU then.
+            _gpu_failed = True  # (until GifMaker is started again)
+            on_status("The graphics card didn't work for this; using the CPU...", None)
+            exe = cpu_exe = _fetch_whisper(on_status, cancelled)
+            if os.path.exists(out + ".srt"):
+                os.remove(out + ".srt")
+            found = _run_whisper([exe] + args, progress, cancelled)
         if lang is None and found:
             lang = state["lang"] = found
         try:
@@ -660,7 +768,8 @@ class Job:
     a message.
     """
 
-    def __init__(self, ffmpeg, path, label, language, on_status, on_done):
+    def __init__(self, ffmpeg, path, label, language, on_status, on_done, fast=True,
+                 gpu=False):
         self.path = path
         self.cancel_requested = False
         self.status, self.fraction = "Starting...", 0.0
@@ -674,7 +783,7 @@ class Job:
         def work():
             try:
                 segments, lang = make(ffmpeg, path, label, language, status,
-                                      lambda: self.cancel_requested)
+                                      lambda: self.cancel_requested, fast=fast, gpu=gpu)
             except Cancelled:
                 on_done(None, None, "cancelled")
             except CaptionError as e:
