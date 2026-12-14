@@ -87,7 +87,11 @@ in Explorer). Timeline edit shows and adds markers on the chosen clip's video th
 **Make captions** in the CAPTIONS row. It uses [Whisper](https://github.com/ggml-org/whisper.cpp),
 which GifMaker fetches the first time with its speech model (Small, 466 MB, or Base, 142 MB
 and about twice as fast: Settings › Captions, where you can also set the language or let it
-detect it). Long videos are fine: the sound is split at pauses into pieces of a few
+detect it). To be quick it skips the parts with no speech, uses all the CPU's cores (at low
+priority) and, by default, Fast decoding (2-3 times quicker, a few more mistakes; turn it
+off in Settings › Captions). With an NVIDIA graphics card it fetches the graphics card
+version the first time (640 MB) and is many times faster; if that doesn't work on the
+computer, the CPU is used instead. Long videos are fine: the sound is split at pauses into pieces of a few
 minutes, done one after another with the progress shown, and each finished piece is kept,
 so **■ Stop** (or closing GifMaker) loses nothing: **Continue** carries on from there. You
 can keep using GifMaker, and open other videos, while it works. The captions show over the

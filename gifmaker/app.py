@@ -2507,6 +2507,10 @@ class GifMakerApp:
         return captions.LANGUAGES.get(theme.load_setting("captions_language", "Detect it"),
                                       "auto")
 
+    def _caption_options(self):
+        return {"fast": bool(theme.load_setting("captions_fast", True)),
+                "gpu": bool(theme.load_setting("captions_gpu", True))}
+
     def _caption_tip(self):
         job = self.caption_job
         if job and job.path == self._caption_path():
@@ -2519,6 +2523,10 @@ class GifMakerApp:
         if not captions.ready(label):
             mb = captions.model_choice(label)[1]
             tip += f"\n\nThe first time, it downloads the speech model ({mb} MB)."
+        if self._caption_options()["gpu"] and captions.has_nvidia() and \
+                not captions.find_whisper(gpu=True):
+            tip += (f"\n\nThe first time, it downloads the graphics card version "
+                    f"({captions.WHISPER_GPU_MB} MB), which is much faster.")
         tip += "\n\nModel and language: Settings › Captions"
         return tip
 
@@ -2552,7 +2560,8 @@ class GifMakerApp:
             self.ffmpeg, path, self._caption_model(), self._caption_language(),
             lambda text, f: ui_thread.call(lambda: self._caption_progress(path)),
             lambda segs, lang, err: ui_thread.call(
-                lambda: self._captions_made(path, segs, lang, err, stamp)))
+                lambda: self._captions_made(path, segs, lang, err, stamp)),
+            **self._caption_options())
         self._captions_changed()
 
     def _caption_progress(self, path):
