@@ -721,14 +721,19 @@ class GifMakerApp:
             rows.append(row)
         clip, sec, marks, caps = rows
 
-        for text, var, tip in (
-                ("Start", self.start_text, "green marker; or press [ at the playhead"),
-                ("End", self.end_text, "red marker; or press ] at the playhead")):
+        for text, var, tip, go, key in (
+                ("Start", self.start_text, "green marker; or press [ at the playhead",
+                 self.goto_start, "Home"),
+                ("End", self.end_text, "red marker; or press ] at the playhead",
+                 self.goto_end, "End")):
             ttk.Label(clip, text=text).pack(side="left", padx=(0, 4))
             entry = ttk.Entry(clip, textvariable=var, width=10)
-            entry.pack(side="left", padx=(0, 12))
+            entry.pack(side="left", padx=(0, 2))
             entry.bind("<Return>", lambda e, v=var: self.goto(v))
             Tooltip(entry, f"Seconds or m:ss.sss (Enter jumps there). Or drag the {tip}.")
+            button = ttk.Button(clip, text="Go", width=4, command=go)
+            button.pack(side="left", padx=(0, 12))
+            Tooltip(button, f"Move the playhead to the {text.lower()} marker  ({key})")
         self.length_label = ttk.Label(clip)
         self.length_label.pack(side="left")
         for var in (self.start_text, self.end_text):
@@ -847,6 +852,8 @@ class GifMakerApp:
         self._bind_editor("<Shift-Right>", lambda e: self._key_step(e, "+f"))
         self._bind_editor("<bracketleft>", lambda e: self._key_set(e, self.set_start))
         self._bind_editor("<bracketright>", lambda e: self._key_set(e, self.set_end))
+        self._bind_editor("<Home>", lambda e: self._key_set(e, self.goto_start))
+        self._bind_editor("<End>", lambda e: self._key_set(e, self.goto_end))
         # (With Caps Lock on, a plain M arrives as "M": only Shift opens the list.)
         self._bind_editor("<m>", lambda e: self._key_marker(e, self.add_marker))
         self._bind_editor("<M>", lambda e: self._key_marker(
@@ -2387,6 +2394,20 @@ class GifMakerApp:
         if start >= t:  # before the start marker: move that out of the way
             self.start_text.set(ff.format_time(0))
         self.end_text.set(ff.format_time(t))
+
+    def goto_start(self):
+        """Move the playhead to the start (green) marker."""
+        try:
+            self._goto_time(max(0.0, self._range()[0]))
+        except ValueError:
+            pass
+
+    def goto_end(self):
+        """Move the playhead to the end (red) marker."""
+        try:
+            self._goto_time(min(self._range()[1], self.duration))
+        except ValueError:
+            pass
 
     def _range(self):
         start = ff.parse_time(self.start_text.get())
