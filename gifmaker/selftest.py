@@ -218,7 +218,7 @@ def run(report_path):
                 f.write('<html><title>Page</title><video src="preview.mp4"></video>'
                         '<video src="in.mp4"></video></html>')
             page = f"http://127.0.0.1:{server.server_port}/page.html"
-            _title, videos, _note = downloader.list_videos(cmd, page, exe)
+            _title, videos = downloader.list_videos(cmd, page, exe)
             assert [round(v[2] or 0) for v in videos] == [0, 2], videos
             folder2 = os.path.join(os.path.dirname(src), "picked")
             picked = downloader.run(downloader.build_command(cmd, page, folder2, "720p", exe,
@@ -239,7 +239,7 @@ def run(report_path):
                 f.write(f'<html><title>Page Two</title><video src="preview.mp4"></video>'
                         f'<video><source src="{base}/locked/Main%20Video/hls/master.m3u8" '
                         f'type="application/x-mpegURL"></video></html>')
-            title, videos, _note = downloader.list_videos(cmd, base + "/page2.html", exe)
+            title, videos = downloader.list_videos(cmd, base + "/page2.html", exe)
             streams = [v for v in videos if isinstance(v[0], str)]
             assert len(streams) == 1 and round(streams[0][2] or 0) == 2 and \
                 streams[0][1] == "Main Video (stream)", videos
