@@ -33,6 +33,7 @@ from . import updater
 from . import ui_thread
 from .export_dialog import ANIMATION_DEFAULTS, ExportDialog
 from .file_browser import FileBrowser
+from .frame_picker import FramePicker
 from .grid_player import GridPlayer
 from .link_dialog import LinkDialog
 from .rename_tool import RenameTool
@@ -627,8 +628,11 @@ class GifMakerApp:
         scrub = self.scrub_bar = ttk.Frame(main)
         self.timeline = Timeline(scrub, on_seek=self._on_drag, on_seek_end=self._settle,
                                  on_marker=self._on_marker, on_section=self._select_section,
-                                 on_flag=self._goto_flag)
+                                 on_flag=self._goto_flag,
+                                 on_hover=lambda t, x: self.frame_picker.hover(t, x))
         self.timeline.pack(side="left", fill="x", expand=True)
+        # Resting the mouse on the timeline slides up the frames around that point.
+        self.frame_picker = FramePicker(main, self, self.timeline)
         self.position.trace_add("write", lambda *_: self.timeline.set_position(self.position.get()))
         self.position.trace_add("write", lambda *_: self._show_caption(self.position.get()))
         self.pos_label = ttk.Label(scrub, width=19, anchor="e")
@@ -2435,6 +2439,7 @@ class GifMakerApp:
 
     def _markers_changed(self):
         """The open video's markers changed (or another video opened): redraw them."""
+        self.frame_picker.hide()  # (its frames may be another video's)
         path = self.video_path if self.video_path and not self.is_image else None
         self._captions_changed()
         flags = markers.get(path)

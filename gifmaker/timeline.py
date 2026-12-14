@@ -30,13 +30,15 @@ class Timeline(tk.Canvas):
       on_marker(which, t, final)  which is "start" or "end"; final on release
       on_section(index)     a section was clicked (None: an empty part of the strip)
       on_flag(index)        one of the video's markers (set_flags) was clicked
+      on_hover(t, x)        the mouse rests over the track at time t, x pixels along
+                            (None, None: it left the track, or a button went down)
 
     The video's markers (notes at points in time) show as blue flags in a strip at the
     bottom, with their text on hover, when on_flag is given.
     """
 
     def __init__(self, master, on_seek, on_seek_end, on_marker, on_section=None,
-                 on_flag=None, **kw):
+                 on_flag=None, on_hover=None, **kw):
         # Without on_section there's no sections strip, which makes it more compact.
         height = LANE_TOP + 14 if on_section else LANE_TOP - 2
         self.flag_top = height
@@ -48,6 +50,7 @@ class Timeline(tk.Canvas):
         self.on_marker = on_marker
         self.on_section = on_section
         self.on_flag = on_flag
+        self.on_hover = on_hover or (lambda t, x: None)
         self.flags = []
         self.flag_tip = None
         self.config(bg=theme.colors["bg"])
@@ -64,7 +67,7 @@ class Timeline(tk.Canvas):
         self.bind("<B1-Motion>", self._motion)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Motion>", self._hover)
-        self.bind("<Leave>", lambda e: self._tip(None))
+        self.bind("<Leave>", lambda e: (self._tip(None), self.on_hover(None, None)))
 
     # ------------------------------------------------------------ public
     def set_duration(self, duration):
@@ -180,6 +183,8 @@ class Timeline(tk.Canvas):
                      padx=6, pady=2, wraplength=360, justify="left").pack()
 
     def _hover(self, event):
+        over_track = self.dragging is None and self.duration and event.y < LANE_TOP - 2
+        self.on_hover(self._t(event.x) if over_track else None, event.x)
         if self.dragging is None and self._in_flags(event.y):
             i = self._flag_at(event.x)
             self.config(cursor="hand2" if i is not None else "")
@@ -200,6 +205,7 @@ class Timeline(tk.Canvas):
             self.config(cursor=cursor)
 
     def _press(self, event):
+        self.on_hover(None, None)
         if not self.duration:
             return
         if self._in_flags(event.y):
