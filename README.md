@@ -74,6 +74,14 @@ the orange strip under the timeline (click one to change it with the markers, th
 **✓ Done**), and **Save video...** joins them in time order and cuts out the rest, or
 saves each section as its own numbered video.
 
+**Markers** note moments in a video: press **M** (or **+ Marker** in the MARKERS row) to put a
+marker with a note at the playhead. Markers show as blue flags under the timeline (hover
+to read the note, click to jump there), and **List...** (Shift+M) shows them all: click one
+to jump to it, edit its note, move it to the playhead or delete it. They're kept with the
+video file (in %APPDATA%\GifMaker\markers.json, like seen marks), so they're back whenever
+you open it, and they follow the file when GifMaker renames or moves it (or when it's moved
+in Explorer). Timeline edit shows and adds markers on the chosen clip's video the same way.
+
 The speed box, **Sound** switch and volume slider on the play bar set the playback speed (the sound keeps its
 pitch) and volume; the second, smaller slider (**Boost**) makes quiet videos up to 4x louder (very loud parts may distort). **Delete...** (or the Delete key) deletes the open video, after
 asking, to the Recycle Bin, and opens the next one in the folder.
@@ -169,7 +177,10 @@ main window, trimmed to its markers, or one clip per section). The clips sit on 
 the bottom and play left to right: drag one to move it (or use **◀ ▶**), click one to trim it
 with the green and red markers (or **[** and **]**), and pick how long each picture shows.
 **Duplicate** lets you use another part of the same video, **Sound** keeps or mutes a clip's
-sound, and **Play all** previews the whole thing. **Save video...** makes one MP4 at the size
+sound, and **Play all** previews the whole thing. Drag along the strip at the top of the
+track to skim through the whole edit; let go and it plays on from there, clip after clip.
+**Crop...** crops the saved video: drag a box on a frame of it (pick a shape like 1:1 or
+9:16 to lock it). The saved video keeps the markers of the parts it's made of. **Save video...** makes one MP4 at the size
 and frame rate you pick (clips of another shape get black bars, not stretched) and can open
 it in GifMaker straight away, ready to make GIFs from.
 

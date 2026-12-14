@@ -20,6 +20,8 @@ from tkinter import filedialog, font, messagebox, ttk
 from . import ffmpeg_tools as ff
 from . import downloader
 from . import files
+from . import markers
+from .markers_window import MarkersWindow, ask_and_add
 from . import picture_edit as pe
 from . import raw_photos
 from . import single_instance
@@ -116,6 +118,7 @@ class GifMakerApp:
         self.fullscreen = False
         self.grid_window = None
         self.rename_window = None
+        self.markers_window = None
         self.recorder_window = None
         saved_key = theme.load_setting("screenshot_key", None)
         self.screenshot_key = saved_key if hotkey.valid(saved_key) else None
@@ -604,7 +607,8 @@ class GifMakerApp:
         # Timeline across the full width, with the time and fullscreen on the right.
         scrub = self.scrub_bar = ttk.Frame(main)
         self.timeline = Timeline(scrub, on_seek=self._on_drag, on_seek_end=self._settle,
-                                 on_marker=self._on_marker, on_section=self._select_section)
+                                 on_marker=self._on_marker, on_section=self._select_section,
+                                 on_flag=self._goto_flag)
         self.timeline.pack(side="left", fill="x", expand=True)
         self.position.trace_add("write", lambda *_: self.timeline.set_position(self.position.get()))
         self.pos_label = ttk.Label(scrub, width=19, anchor="e")
@@ -684,13 +688,13 @@ class GifMakerApp:
         edit = self.edit_frame = ttk.Frame(main)
         edit.columnconfigure(1, weight=1)
         rows = []
-        for r, heading in enumerate(("CLIP", "SECTIONS")):
+        for r, heading in enumerate(("CLIP", "SECTIONS", "MARKERS")):
             ttk.Label(edit, text=heading, style="Section.TLabel", width=10).grid(
                 row=r, column=0, sticky="w", padx=(0, 12), pady=3)
             row = ttk.Frame(edit)
             row.grid(row=r, column=1, sticky="ew", pady=3)
             rows.append(row)
-        clip, sec = rows
+        clip, sec, marks = rows
 
         for text, var, tip in (
                 ("Start", self.start_text, "green marker; or press [ at the playhead"),
@@ -713,6 +717,17 @@ class GifMakerApp:
         self.clear_sections_btn.pack(side="left", padx=(4, 10))
         self.section_label = ttk.Label(sec, style="Muted.TLabel", width=1)
         self.section_label.pack(side="left", fill="x", expand=True)
+
+        button = ttk.Button(marks, text="+ Marker", command=self.add_marker)
+        button.pack(side="left")
+        Tooltip(button, "Put a marker with a note at the playhead  (M). It's kept with the "
+                        "video, so it's there whenever you open it again.")
+        button = ttk.Button(marks, text="List...", command=self.show_markers)
+        button.pack(side="left", padx=(4, 10))
+        Tooltip(button, "All this video's markers: click one to jump to it, or change or "
+                        "delete it  (Shift+M)")
+        self.markers_label = ttk.Label(marks, style="Muted.TLabel", width=1)
+        self.markers_label.pack(side="left", fill="x", expand=True)
 
         # Turning and cropping a picture (shown in place of the clip rows).
         pic = self.pic_bar = ttk.Frame(main)
@@ -786,6 +801,8 @@ class GifMakerApp:
         self._bind_editor("<Shift-Right>", lambda e: self._key_step(e, "+f"))
         self._bind_editor("<bracketleft>", lambda e: self._key_set(e, self.set_start))
         self._bind_editor("<bracketright>", lambda e: self._key_set(e, self.set_end))
+        self._bind_editor("<m>", lambda e: self._key_marker(e, self.add_marker))
+        self._bind_editor("<M>", lambda e: self._key_marker(e, self.show_markers))
         self._bind_editor("<Prior>", lambda e: self._key_set(e, lambda: self.open_neighbour(-1)))
         self._bind_editor("<Next>", lambda e: self._key_set(e, lambda: self.open_neighbour(1)))
         self._bind_editor("<Delete>", lambda e: self._key_set(e, self.delete_file))
@@ -1011,6 +1028,7 @@ class GifMakerApp:
         self.file_label.config(text=os.path.basename(path), style="Title.TLabel")
         self.file_info.config(text="  \u00B7  ".join(details))
         self.timeline.set_duration(duration)
+        self._markers_changed()
         self.video_token += 1
         self.shown_t = None
         if not self.is_image:
@@ -1627,6 +1645,7 @@ class GifMakerApp:
         self.start_text.set(ff.format_time(0))
         self.end_text.set(ff.format_time(0))
         self.timeline.set_duration(0)
+        self._markers_changed()
         self._update_nav()
         self.status.set("")
 
@@ -2329,6 +2348,59 @@ class GifMakerApp:
                 self.sections[self.section_sel] = (start, min(end, self.duration))
                 self._sections_changed()
         self._update_length()
+
+    # ----------------------------------------------------------- markers
+    def _key_marker(self, event, fn):
+        if isinstance(event.widget, _TYPING_WIDGETS):
+            return None
+        if sort_keys.key_name(event) in self.sort_keys:  # a sort key wins
+            return self._key_sort(event)
+        fn()
+        return "break"
+
+    def add_marker(self):
+        if not self.video_path or self.is_image:
+            return
+        t = self.position.get()
+        if ask_and_add(self.root, self.video_path, t, self._markers_changed):
+            self.status.set(f"Marker added at {ff.format_time(t)}")
+            if self.markers_window is not None:
+                self.markers_window.reload(t)
+
+    def show_markers(self):
+        if self.markers_window is not None and self.markers_window.winfo_exists():
+            self.markers_window.reload()
+            self.markers_window.deiconify()
+            self.markers_window.lift()
+            return
+        self.markers_window = MarkersWindow(
+            self.root, path=lambda: None if self.is_image else self.video_path,
+            position=self.position.get, seek=self._goto_time, changed=self._markers_changed)
+        self.markers_window.bind("<Destroy>", lambda e: e.widget is self.markers_window and
+                                 setattr(self, "markers_window", None), add="+")
+
+    def _goto_time(self, t):
+        if self.video_path and not self.is_image:
+            self._seek(t)
+
+    def _goto_flag(self, i):
+        flags = self.timeline.flags
+        if i < len(flags):
+            self._goto_time(flags[i][0])
+
+    def _markers_changed(self):
+        """The open video's markers changed (or another video opened): redraw them."""
+        path = self.video_path if self.video_path and not self.is_image else None
+        flags = markers.get(path)
+        self.timeline.set_flags(flags)
+        n = len(flags)
+        self.markers_label.config(text=(
+            f"{n} marker{'s' * (n != 1)}. Click a blue flag under the timeline to jump to it, "
+            "or hover over it to read its note." if n else
+            "None. Mark moments with a note (M); they're kept with the video."))
+        window = self.markers_window
+        if window is not None and window.winfo_exists() and window.shown_path != path:
+            window.reload()
 
     # ---------------------------------------------------------- sections
     def _section_button(self):

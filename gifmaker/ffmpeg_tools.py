@@ -469,7 +469,7 @@ def build_clip_command(ffmpeg, src, dst, sections, has_audio, pre_vf=""):
     return cmd
 
 
-def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
+def build_sequence_command(ffmpeg, clips, dst, width, height, fps, crop=None):
     """Build the ffmpeg command line to join several clips (from different files) into
     one MP4 of width x height at fps, one after another.
 
@@ -477,6 +477,7 @@ def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
     is how long it shows), sound (use the file's sound), has_audio and image. Each clip
     is scaled to fit the frame (black bars around it if its shape differs); clips with
     no sound get silence, so the sound stays in step with the picture.
+    crop (w, h, x, y), in pixels of that frame (even numbers), keeps just that part of it.
     """
     cmd = [ffmpeg, "-hide_banner", "-y", "-nostats", "-loglevel", "error",
            "-progress", "pipe:1"]
@@ -485,6 +486,8 @@ def build_sequence_command(ffmpeg, clips, dst, width, height, fps):
     fit = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=bicubic,"
            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,"
            f"fps={fps},format=yuv420p")
+    if crop:
+        fit += ",crop={}:{}:{}:{}".format(*crop)
     for i, clip in enumerate(clips):
         length = max(0.04, clip["end"] - clip["start"])
         if clip["image"]:

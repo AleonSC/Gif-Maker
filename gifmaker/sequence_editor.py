@@ -1,18 +1,24 @@
 """A timeline editor for joining several videos and pictures into one video.
 
 Clips sit one after another on a track at the bottom: drag one to move it, click it to
-trim it with the green and red markers above, and save the lot as one MP4.
+trim it with the green and red markers above, and save the lot as one MP4. Dragging
+along the strip at the top of the track skims through the whole edit, and letting go
+plays on from there, clip after clip.
 """
 
 import os
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import ffmpeg_tools as ff
+from . import markers
+from . import picture_edit as pe
 from . import theme
 from . import toolbar
 from . import ui_thread
+from .markers_window import MarkersWindow, ask_and_add
 from .player import Player
 from .timeline import Timeline
 from .tooltip import Tooltip
@@ -24,8 +30,11 @@ except ImportError:
 
 MAX_PREVIEW_FPS = 30
 PICTURE_SECONDS = 3.0  # how long a picture shows when it's added
-TRACK_H = 86
-BLOCK_TOP, BLOCK_H = 8, 62
+RULER_H = 18  # the skim strip at the top of the track
+TRACK_H = 86 + RULER_H
+BLOCK_TOP, BLOCK_H = 8 + RULER_H, 62
+PLAYHEAD = "#ff5a36"
+PICTURE_TICK_MS = 100
 MIN_BLOCK_W = 70
 THUMB_W, THUMB_H = 96, 54
 COLORS = ("#3b6ea8", "#8a4fa3", "#3d8c5c", "#a8673b", "#a83b55", "#3b8fa8")
@@ -73,6 +82,10 @@ class SequenceEditor(tk.Toplevel):
         self.busy = False
         self.cancel_requested = False
         self.closed = False
+        self.skim = None  # {"resume": bool} while dragging along the skim strip
+        self.picture_clock = None  # (index, monotonic time the picture's t=0 was) when playing
+        self.crop = pe.FULL  # of the saved video's frame, as fractions
+        self.markers_window = None
         self.title("Timeline edit")
         self.geometry("1100x760")
         self.minsize(960, 560)
@@ -126,6 +139,9 @@ class SequenceEditor(tk.Toplevel):
                                           state="readonly", width=4))
         Tooltip(fps, "Frames per second of the saved video")
         toolbar.add(g, ttk.Label(g, text="fps"), gap=2)
+        self.crop_btn = toolbar.add(g, ttk.Button(g, text="Crop...", command=self.edit_crop),
+                                    gap=10)
+        Tooltip(self.crop_btn, lambda: self._crop_tip())
         self.save_btn = toolbar.add(g, ttk.Button(g, text="Save video...", command=self.save),
                                     gap=10)
         Tooltip(self.save_btn, "Join the clips, in order and trimmed, into one MP4 with sound")
@@ -147,7 +163,7 @@ class SequenceEditor(tk.Toplevel):
         trim = ttk.Frame(main)
         trim.pack(fill="x")
         self.timeline = Timeline(trim, on_seek=self._seek, on_seek_end=self._seek_end,
-                                 on_marker=self._marker)
+                                 on_marker=self._marker, on_flag=self._goto_flag)
         self.timeline.pack(side="left", fill="x", expand=True)
         self.time_label = ttk.Label(trim, width=24, anchor="e")
         self.time_label.pack(side="left", padx=(6, 0), anchor="n", pady=(4, 0))
@@ -182,6 +198,13 @@ class SequenceEditor(tk.Toplevel):
         spin.bind("<Return>", lambda e: self._picture_length())
         spin.bind("<FocusOut>", lambda e: self._picture_length())
         ttk.Label(self.pic_frame, text="seconds").pack(side="left")
+        self.mark_btn = ttk.Button(controls, text="+ Marker", command=self.add_marker)
+        self.mark_btn.pack(side="left", padx=(12, 0))
+        Tooltip(self.mark_btn, "Put a marker with a note at the playhead, on the clip's video "
+                               "(M). It's kept with that video file.")
+        self.marks_btn = ttk.Button(controls, text="Markers", command=self.show_markers)
+        self.marks_btn.pack(side="left", padx=(2, 0))
+        Tooltip(self.marks_btn, "All the markers of the chosen clip's video  (Shift+M)")
         self.clip_label = ttk.Label(controls, style="Muted.TLabel")
         self.clip_label.pack(side="left", padx=(12, 0), fill="x", expand=True)
 
@@ -198,6 +221,7 @@ class SequenceEditor(tk.Toplevel):
         self.track.bind("<Button-1>", self._track_press)
         self.track.bind("<B1-Motion>", self._track_drag)
         self.track.bind("<ButtonRelease-1>", self._track_release)
+        self.track.bind("<Motion>", self._track_hover)
         theme.on_change(lambda: self.winfo_exists() and (
             self.track.config(bg=theme.colors["lane"]), self._draw_track()))
 
@@ -218,6 +242,9 @@ class SequenceEditor(tk.Toplevel):
         self.bind("<Delete>", self._key(self.remove_selected))
         self.bind("<bracketleft>", self._key(self.set_in))
         self.bind("<bracketright>", self._key(self.set_out))
+        self.bind("<m>", self._key(self.add_marker))
+        self.bind("<M>", self._key(self.show_markers))
+        self.size_name.trace_add("write", lambda *_: self._refresh())
         self.bind("<Escape>", lambda e: self.stop())
         self._enable_drop(self)
 
@@ -311,21 +338,24 @@ class SequenceEditor(tk.Toplevel):
         self.clips.insert(self.sel + 1, clip)
         self.select(self.sel + 1)
 
-    def select(self, index):
+    def select(self, index, t=None, exact=True):
+        """Choose clip index to trim, with the playhead at t (its start if None)."""
         self.stop()
         self.sel = index
         clip = self.current
         if clip:
-            self.position = clip.start
+            t = clip.start if t is None else t
+            self.position = t
             self.timeline.set_duration(0.0 if clip.image else clip.info.duration)
             self.timeline.set_range(clip.start, clip.end)
-            self.timeline.set_position(clip.start)
+            self.timeline.set_position(t)
             self.sound_var.set(clip.sound)
             self.pic_seconds.set(f"{clip.length:g}")
-            self._show_still(clip.start, exact=True)
+            self._show_still(t, exact=exact)
         else:
             self.timeline.set_duration(0.0)
             self.photo.blank()
+        self._show_flags()
         self._refresh()
 
     @property
@@ -339,6 +369,10 @@ class SequenceEditor(tk.Toplevel):
         self.canvas.itemconfigure(self.canvas_text, state="hidden" if self.clips else "normal")
         for w in (self.remove_btn, self.dup_btn, self.play_btn):
             w.config(state="normal" if has and not self.busy else "disabled")
+        for w in (self.mark_btn, self.marks_btn):
+            w.config(state="normal" if has and not clip.image else "disabled")
+        self.crop_btn.config(state="normal" if self.clips and not self.busy else "disabled",
+                             text="Crop ✓..." if self._cropped() else "Crop...")
         self.left_btn.config(state="normal" if has and self.sel > 0 else "disabled")
         self.right_btn.config(state="normal" if has and self.sel < len(self.clips) - 1
                               else "disabled")
@@ -380,16 +414,20 @@ class SequenceEditor(tk.Toplevel):
     # -------------------------------------------------------- trimming
     def _seek(self, t):
         if self.resume_after_seek is None:
-            self.resume_after_seek = self.player.playing
+            self.resume_after_seek = ("all" if self.playing_all is not None else
+                                      "clip" if self.player.playing else False)
         self.stop()
         self.position = t
         self.timeline.set_position(t)
         self._show_time()
+        self._draw_playhead()
         self._show_still(t, exact=False)
 
     def _seek_end(self):
         resume, self.resume_after_seek = self.resume_after_seek, None
-        if resume:
+        if resume == "all" and self.sel is not None:
+            self._play_index(self.sel, self.position)  # and on through the next clips
+        elif resume:
             self.play_clip(self.position)
         else:
             self._show_still(self.position, exact=True)
@@ -495,6 +533,7 @@ class SequenceEditor(tk.Toplevel):
         self.position = t
         self.timeline.set_position(t)
         self._show_time()
+        self._draw_playhead()
 
     def _on_end(self):
         if self.playing_all is not None:
@@ -530,11 +569,13 @@ class SequenceEditor(tk.Toplevel):
             self.stop()
             self._play_index(0)
 
-    def _play_index(self, i):
-        """Play clip i of the whole timeline, then the next."""
+    def _play_index(self, i, t=None):
+        """Play clip i of the whole timeline (from its time t, else its start), then the
+        next."""
         if self.picture_job:
             self.after_cancel(self.picture_job)
             self.picture_job = None
+        self.picture_clock = None
         if i >= len(self.clips):
             self.stop()
             if self.clips:
@@ -543,17 +584,44 @@ class SequenceEditor(tk.Toplevel):
         self.playing_all = i
         self.all_btn.config(text="■ Stop")
         clip = self.clips[i]
+        if t is None or not clip.start <= t < clip.end - 0.05:
+            t = clip.start
+        changed = self.sel != i
         self.sel = i
+        self.position = t
         self.timeline.set_duration(0.0 if clip.image else clip.info.duration)
         self.timeline.set_range(clip.start, clip.end)
+        self.timeline.set_position(t)
+        if changed:
+            self.sound_var.set(clip.sound)
+            self.pic_seconds.set(f"{clip.length:g}")
+            self._show_flags()
         self._refresh()
         if clip.image:
             self.player.stop()
             self._show_still(0, exact=True, clip=clip)
-            self.picture_job = self.after(int(clip.length * 1000),
-                                          lambda: self._play_index(i + 1))
+            self.picture_clock = (i, time.monotonic() - (t - clip.start))
+            self._picture_tick()
         else:
-            self._start_player(clip, clip.start)
+            self._start_player(clip, t)
+
+    def _picture_tick(self):
+        """Move the playhead along a picture being shown by Play all; then the next clip."""
+        self.picture_job = None
+        if self.picture_clock is None or self.closed:
+            return
+        i, began = self.picture_clock
+        clip = self.clips[i] if i < len(self.clips) else None
+        if clip is None:
+            return
+        elapsed = time.monotonic() - began
+        if elapsed >= clip.length:
+            self._play_index(i + 1)
+            return
+        self.position = clip.start + elapsed
+        self._draw_playhead()
+        self.picture_job = self.after(min(PICTURE_TICK_MS, int((clip.length - elapsed) * 1000) + 1),
+                                      self._picture_tick)
 
     def _start_player(self, clip, start):
         self.player.volume, self.player.boost = self.app.gain_settings()
@@ -565,6 +633,7 @@ class SequenceEditor(tk.Toplevel):
         if self.picture_job:
             self.after_cancel(self.picture_job)
             self.picture_job = None
+        self.picture_clock = None
         self.player.stop()
         self._stopped()
 
@@ -594,6 +663,15 @@ class SequenceEditor(tk.Toplevel):
         if not self.clips:
             t.create_text(10, TRACK_H // 2, anchor="w", fill=fg,
                           text="The timeline: clips play left to right.")
+        else:  # the skim strip: each clip's time, and where it starts
+            t.create_rectangle(0, 0, max(spans[-1][1] + 10, t.winfo_width()), RULER_H - 2,
+                               fill=theme.colors["track"], width=0)
+            offset = 0.0
+            for clip, (x0, x1) in zip(self.clips, spans):
+                t.create_line(x0, 0, x0, RULER_H - 2, fill=fg)
+                t.create_text(x0 + 3, RULER_H // 2 - 1, anchor="w", fill=fg,
+                              text=ff.format_time(offset), font=("Segoe UI", 7))
+                offset += clip.length
         for i, (clip, (x0, x1)) in enumerate(zip(self.clips, spans)):
             selected = i == self.sel
             t.create_rectangle(x0, BLOCK_TOP, x1, BLOCK_TOP + BLOCK_H,
@@ -616,6 +694,62 @@ class SequenceEditor(tk.Toplevel):
             t.create_line(x, 2, x, TRACK_H - 2, fill="#ffcc33", width=3)
         end = spans[-1][1] + 10 if spans else 0
         t.config(scrollregion=(0, 0, max(end, t.winfo_width()), TRACK_H))
+        self._draw_playhead(spans)
+
+    def _playhead_x(self, spans=None):
+        clip = self.current
+        if clip is None:
+            return None
+        spans = spans or self._layout()
+        x0, x1 = spans[self.sel]
+        frac = (self.position - clip.start) / clip.length if clip.length > 0 else 0
+        return x0 + min(1.0, max(0.0, frac)) * (x1 - x0)
+
+    def _draw_playhead(self, spans=None):
+        """The line across the track where the edit is playing (or the playhead is)."""
+        t = self.track
+        t.delete("playhead")
+        x = self._playhead_x(spans)
+        if x is None:
+            return
+        t.create_line(x, 0, x, TRACK_H - 4, fill=PLAYHEAD, width=2, tags="playhead")
+        t.create_polygon(x - 6, 0, x + 6, 0, x, 8, fill=PLAYHEAD, outline=PLAYHEAD,
+                         tags="playhead")
+        if self.playing_all is not None or self.skim:  # keep it in view
+            left, right = t.canvasx(0), t.canvasx(t.winfo_width())
+            region = float(t.cget("scrollregion").split()[2] or 1)
+            if region > t.winfo_width() and not left + 20 <= x <= right - 20:
+                t.xview_moveto(max(0.0, (x - t.winfo_width() / 3) / region))
+
+    def _seq_at(self, x, spans):
+        """(clip index, time in that clip's video) under x on the track."""
+        best = min(range(len(spans)), key=lambda i: 0 if spans[i][0] <= x <= spans[i][1]
+                   else min(abs(x - spans[i][0]), abs(x - spans[i][1])))
+        x0, x1 = spans[best]
+        clip = self.clips[best]
+        frac = min(1.0, max(0.0, (x - x0) / max(1, x1 - x0)))
+        t = clip.start + frac * clip.length
+        if not clip.image:  # not past the last frame, so playing from there plays
+            t = min(t, max(clip.start, clip.end - 1.0 / (clip.info.fps or 30)))
+        return best, t
+
+    def _skim_to(self, event):
+        x = self.track.canvasx(event.x)
+        i, t = self._seq_at(x, self._layout())
+        if i != self.sel:
+            self.select(i, t, exact=False)
+        else:
+            self.position = t
+            self.timeline.set_position(t)
+            self._show_time()
+            self._show_still(t, exact=False)
+        self._draw_playhead()
+
+    def _track_hover(self, event):
+        if self.drag or self.skim:
+            return
+        self.track.config(cursor="sb_h_double_arrow" if self.clips and event.y < RULER_H
+                          else "")
 
     @staticmethod
     def _insert_x(target, spans):
@@ -639,6 +773,11 @@ class SequenceEditor(tk.Toplevel):
         return len(spans)
 
     def _track_press(self, event):
+        if self.clips and event.y < RULER_H and not self.busy:
+            self.skim = {"resume": True}
+            self.stop()
+            self._skim_to(event)
+            return
         x = self.track.canvasx(event.x)
         i = self._clip_at(x, self._layout())
         if i is None:
@@ -646,6 +785,9 @@ class SequenceEditor(tk.Toplevel):
         self.drag = {"index": i, "x": event.x, "moved": False, "target": i}
 
     def _track_drag(self, event):
+        if self.skim:
+            self._skim_to(event)
+            return
         if not self.drag or self.busy:
             return
         if not self.drag["moved"] and abs(event.x - self.drag["x"]) < 6:
@@ -656,6 +798,11 @@ class SequenceEditor(tk.Toplevel):
         self._draw_track()
 
     def _track_release(self, _event):
+        if self.skim:  # play on from there, through the following clips
+            self.skim = None
+            if self.sel is not None:
+                self._play_index(self.sel, self.position)
+            return
         drag, self.drag = self.drag, None
         self.track.config(cursor="")
         if not drag:
@@ -688,6 +835,99 @@ class SequenceEditor(tk.Toplevel):
             ui_thread.call(done)
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------- markers
+    def _marker_path(self):
+        clip = self.current
+        return clip.path if clip and not clip.image else None
+
+    def _show_flags(self):
+        self.timeline.set_flags(markers.get(self._marker_path()))
+        window = self.markers_window
+        if window is not None and window.winfo_exists() and \
+                window.shown_path != self._marker_path():
+            window.reload()
+
+    def _markers_changed(self):
+        self._show_flags()
+        self.app._markers_changed()  # the same video may be open in the main window
+
+    def add_marker(self):
+        path = self._marker_path()
+        if path and ask_and_add(self, path, self.position, self._markers_changed):
+            self.status.set(f"Marker added at {ff.format_time(self.position)}")
+            if self.markers_window is not None and self.markers_window.winfo_exists():
+                self.markers_window.reload(self.position)
+
+    def show_markers(self):
+        if self.markers_window is not None and self.markers_window.winfo_exists():
+            self.markers_window.reload()
+            self.markers_window.lift()
+            return
+        self.markers_window = MarkersWindow(self, path=self._marker_path,
+                                            position=lambda: self.position,
+                                            seek=self._goto_time, changed=self._markers_changed)
+
+    def _goto_time(self, t):
+        clip = self.current
+        if not clip or clip.image:
+            return
+        t = min(clip.info.duration, max(0.0, t))
+        self._seek(t)
+        self._seek_end()  # plays on if it was playing, else shows the exact frame
+
+    def _goto_flag(self, i):
+        flags = self.timeline.flags
+        if i < len(flags):
+            self._goto_time(flags[i][0])
+
+    def _carry_markers(self, dst):
+        """Give the saved video the markers of the parts of the clips it's made of."""
+        out, offset = [], 0.0
+        for clip in self.clips:
+            if not clip.image:
+                out += [(offset + t - clip.start, text) for t, text in markers.get(clip.path)
+                        if clip.start <= t < clip.end]
+            offset += clip.length
+        markers.put(dst, out)
+
+    # ------------------------------------------------------------- crop
+    def _cropped(self):
+        return any(abs(a - b) > 1e-4 for a, b in zip(self.crop, pe.FULL))
+
+    def _crop_px(self, w, h):
+        """The crop in pixels of a w x h frame: (cw, ch, cx, cy), all even."""
+        fx, fy, fw, fh = self.crop
+        cw, ch = max(2, int(w * fw / 2) * 2), max(2, int(h * fh / 2) * 2)
+        cx = min(w - cw, max(0, int(w * fx / 2) * 2))
+        cy = min(h - ch, max(0, int(h * fy / 2) * 2))
+        return cw, ch, cx, cy
+
+    def _crop_tip(self):
+        text = "Crop the saved video: drag a box on a frame of it to keep just that part"
+        if self.clips and self._cropped():
+            w, h = self._output_size()
+            cw, ch, _, _ = self._crop_px(w, h)
+            text += f"\n\nNow: cropped to {cw} × {ch} (of {w} × {h})"
+        return text
+
+    def edit_crop(self):
+        if not self.clips or self.busy:
+            return
+        self.stop()
+        clip = self.current or self.clips[0]
+        CropDialog(self, clip, 0 if clip.image else self.position, self._output_size(),
+                   self.crop, self._crop_set)
+
+    def _crop_set(self, crop):
+        self.crop = crop if any(abs(a - b) > 1e-4 for a, b in zip(crop, pe.FULL)) else pe.FULL
+        if self._cropped():
+            w, h = self._output_size()
+            cw, ch, _, _ = self._crop_px(w, h)
+            self.status.set(f"The saved video will be cropped to {cw} × {ch}.")
+        else:
+            self.status.set("Not cropped.")
+        self._refresh()
 
     # ----------------------------------------------------------- saving
     def _output_size(self):
@@ -725,7 +965,10 @@ class SequenceEditor(tk.Toplevel):
         fps = int(self.fps.get())
         clips = [dict(path=c.path, start=c.start, end=c.end, sound=c.sound,
                       has_audio=c.info.has_audio, image=c.image) for c in self.clips]
-        cmd = ff.build_sequence_command(self.ffmpeg, clips, dst, w, h, fps)
+        crop = self._crop_px(w, h) if self._cropped() else None
+        cmd = ff.build_sequence_command(self.ffmpeg, clips, dst, w, h, fps, crop=crop)
+        if crop:
+            w, h = crop[0], crop[1]
         seconds = sum(c.length for c in self.clips)
         self._set_busy(True)
         self.status.set(f"Saving {w} × {h} video...")
@@ -765,6 +1008,7 @@ class SequenceEditor(tk.Toplevel):
             self.status.set("Failed.")
             messagebox.showerror("Saving failed", err[-1500:], parent=self)
             return
+        self._carry_markers(dst)
         size_mb = os.path.getsize(dst) / (1024 * 1024)
         self.status.set(f"Saved {os.path.basename(dst)}  ({size_mb:.2f} MB)")
         if self.open_after.get():
@@ -807,6 +1051,106 @@ class SequenceEditor(tk.Toplevel):
             self.cancel_requested = True
         self.closed = True
         self.stop()
+        if self.markers_window is not None and self.markers_window.winfo_exists():
+            self.markers_window.destroy()
         self.player.close()
         self.app.sequence_window = None
+        self.destroy()
+
+
+class CropDialog(tk.Toplevel):
+    """Drag a box on a frame of the edit (as the saved video will frame it) to crop it."""
+
+    VIEW_W, VIEW_H = 760, 460
+
+    def __init__(self, editor, clip, t, size, crop, on_done):
+        super().__init__(editor)
+        self.editor, self.on_done = editor, on_done
+        self.size = size
+        self.title("Crop the saved video")
+        self.resizable(False, False)
+        theme.style_window(self)
+        self.transient(editor)
+        main = ttk.Frame(self, padding=10)
+        main.pack(fill="both", expand=True)
+        ttk.Label(main, style="Muted.TLabel",
+                  text="Drag on the picture to keep just that part of every clip; drag the "
+                       "box or its corners to adjust.").pack(anchor="w", pady=(0, 6))
+        self.canvas = tk.Canvas(main, width=self.VIEW_W, height=self.VIEW_H, bg="#111",
+                                highlightthickness=0)
+        self.canvas.pack()
+        w, h = size
+        dw, dh = ff.fit_size(w, h, self.VIEW_W, self.VIEW_H, upscale=True)
+        self.photo = tk.PhotoImage(master=self, width=dw, height=dh)
+        x0, y0 = (self.VIEW_W - dw) // 2, (self.VIEW_H - dh) // 2
+        self.image = self.canvas.create_image(x0, y0, anchor="nw", image=self.photo)
+        self.box = pe.CropBox(self.canvas, crop, size, self.image)
+        self.box.set_box((x0, y0, dw, dh))
+        self.canvas.bind("<ButtonPress-1>", self.box.press)
+        self.canvas.bind("<B1-Motion>", self.box.motion)
+        self.canvas.bind("<ButtonRelease-1>", self.box.release)
+        self.canvas.bind("<Motion>", lambda e: self.canvas.config(
+            cursor=self.box.cursor(e) or ""))
+
+        bar = ttk.Frame(main)
+        bar.pack(fill="x", pady=(8, 0))
+        ttk.Label(bar, text="Shape").pack(side="left", padx=(0, 4))
+        self.aspect = tk.StringVar(value="Free")
+        shape = ttk.Combobox(bar, textvariable=self.aspect, state="readonly",
+                             values=list(pe.ASPECTS), width=9)
+        shape.pack(side="left")
+        shape.bind("<<ComboboxSelected>>", lambda e: self.box.set_aspect(self.aspect.get()))
+        reset = ttk.Button(bar, text="Reset", command=self._reset)
+        reset.pack(side="left", padx=(8, 0))
+        Tooltip(reset, "Don't crop: keep the whole frame")
+        ttk.Button(bar, text="Cancel", command=self._close).pack(side="right")
+        ok = ttk.Button(bar, text="✓ Done", command=self._ok)
+        ok.pack(side="right", padx=(0, 4))
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self._close())
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.after(50, self._grab)
+
+        # The frame, framed the way the saved video frames it (black bars and all).
+        fit = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,scale={dw}:{dh}")
+        ffmpeg = editor.ffmpeg
+
+        def work():
+            data = ff.grab_frame(ffmpeg, clip.path, t, dw, dh, pre_vf=fit)
+            ui_thread.call(lambda: self._shown(data))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _grab(self):
+        try:
+            self.grab_set()  # (once it's on screen)
+        except tk.TclError:
+            pass
+
+    def _shown(self, data):
+        if not self.winfo_exists() or not data:
+            return
+        try:
+            self.photo.configure(data=data, format="ppm")
+        except tk.TclError:
+            pass
+        self.box.draw()
+
+    def _reset(self):
+        self.aspect.set("Free")
+        self.box.aspect = "Free"
+        self.box.crop = list(pe.FULL)
+        self.box.draw()
+
+    def _ok(self):
+        self.on_done(tuple(self.box.crop))
+        self._close()
+
+    def _close(self):
+        self.box.clear()
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
         self.destroy()
