@@ -74,6 +74,25 @@ def run(report_path):
         assert segs == [(0.5, 1.25, "a, b")], segs
         return f"{os.path.getsize(dst)} bytes"
 
+    def gpu_fallback():
+        # The graphics card encoders are in this ffmpeg; a save that can't use one (here:
+        # pretending there is one) must still come out, made on the CPU.
+        enc = subprocess.run([exe, "-hide_banner", "-encoders"], capture_output=True,
+                             text=True, errors="replace").stdout
+        assert "h264_nvenc" in enc, "no h264_nvenc in this ffmpeg"
+        works = ff.nvenc_works(exe)
+        saved = ff._nvenc
+        ff._nvenc = True
+        try:
+            dst = os.path.join(os.path.dirname(src), "gpu.mp4")
+            cmd = ff.build_clip_command(exe, src, dst, [(0.0, 1.0)], True)
+            assert "h264_nvenc" in cmd
+            err = ff.run_with_progress(cmd, 1.0)
+            assert err is None, err
+        finally:
+            ff._nvenc = saved
+        return f"NVENC here: {works}; {os.path.getsize(dst)} bytes"
+
     def stream_file():
         # .ts files (common for downloaded streams) crashed some older ffmpeg builds.
         ts = os.path.join(os.path.dirname(src), "stream.ts")
@@ -321,6 +340,7 @@ def run(report_path):
     check("ffmpeg", ffmpeg)
     check("source video", source)
     check("gif", gif)
+    check("graphics card fallback", gpu_fallback)
     check("animations", animations)
     check("video clip", video)
     check("pictures", pictures)

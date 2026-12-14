@@ -12,8 +12,15 @@ puts it back), F2 renames and Del deletes. On the left: **Recent folders** (or d
 onto the window), **Sort into** (your sort-key folders) and **Tools**: Download link, Record
 screen, Slideshow, Grid player, Timeline edit and Rename files.
 
+**Graphics card:** with an NVIDIA card, saved videos (Save video, Timeline edit) and screen
+recordings are encoded on it (NVENC): much quicker, and lighter on the CPU. Heavy videos (4K,
+HEVC, AV1, VP9) are decoded on the graphics card (any make) for smoother playback and
+scrubbing. Either falls back to the CPU by itself; both can be turned off in Settings ›
+General.
+
 **Settings** (top right in the library and the editor) holds every preference, in pages:
-General (dark mode, one window, autoplay, loop, show in folder after saving), Slideshow,
+General (dark mode, one window, autoplay, loop, show in folder after saving, graphics
+card), Slideshow,
 Sort keys, Recording (frame rate, sound, mouse, folder, screenshot key), Downloads
 (quality, folder), Captions and Updates. The Record screen and Download link windows
 just ask what to record or download, with a line saying their settings and a
@@ -86,8 +93,8 @@ in Explorer). Timeline edit shows and adds markers on the chosen clip's video th
 **Captions** turn a video's speech into text, on your computer (nothing is uploaded): click
 **Make captions** in the CAPTIONS row. It uses [Whisper](https://github.com/ggml-org/whisper.cpp),
 which GifMaker fetches the first time with its speech model (Small, 466 MB, or Base, 142 MB
-and about twice as fast: Settings › Captions, where you can also set the language or let it
-detect it). To be quick it skips the parts with no speech, uses all the CPU's cores (at low
+and about twice as fast; with a graphics card, Medium, Large v3 Turbo or Large v3 are more
+accurate: Settings › Captions, where you can also set the language or let it detect it). To be quick it skips the parts with no speech, uses all the CPU's cores (at low
 priority) and, by default, Fast decoding (2-3 times quicker, a few more mistakes; turn it
 off in Settings › Captions). With an NVIDIA graphics card it fetches the graphics card
 version the first time (640 MB) and is many times faster; if that doesn't work on the

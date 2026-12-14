@@ -61,6 +61,12 @@ MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.b
 MODELS = {
     "Small (more accurate)": ("small", 466, "55356645c2b361a969dfd0ef2c5a50d530afd8d5"),
     "Base (about twice as fast)": ("base", 142, "465707469ff3a37a2b9b8d8f89f2f99de7299dac"),
+    "Medium (better; best with a graphics card)": (
+        "medium", 1533, "fd9727b6e1217c2f614f9b698455c4ffd82463b4"),
+    "Large v3 Turbo (very good; needs a graphics card)": (
+        "large-v3-turbo", 1624, "4af2b29d7ec73d781377bfd1758ca957a807e941"),
+    "Large v3 (the most accurate, slowest)": (
+        "large-v3", 3095, "ad82bf6a9043ceed055076d0fd39f5f186ff8062"),
 }
 DEFAULT_MODEL = "Small (more accurate)"
 LANGUAGES = {"Detect it": "auto", "English": "en", "Spanish": "es", "French": "fr",
