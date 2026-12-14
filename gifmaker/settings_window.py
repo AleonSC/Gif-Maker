@@ -1,7 +1,7 @@
 """The Settings window: every preference in one place, in pages picked on the left.
 
 General (look and behaviour), Slideshow, Sort keys, Recording (and the screenshot
-key), Downloads and Updates. Changes take effect and are saved straight away.
+key), Downloads, Captions and Updates. Changes take effect and are saved straight away.
 """
 
 import os
@@ -9,6 +9,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from . import captions
 from . import downloader
 from . import hotkey
 from . import screen_recorder
@@ -19,7 +20,7 @@ from . import updater
 from .tooltip import Tooltip
 from .version import __version__
 
-PAGES = ("General", "Slideshow", "Sort keys", "Recording", "Downloads", "Updates")
+PAGES = ("General", "Slideshow", "Sort keys", "Recording", "Downloads", "Captions", "Updates")
 NO_LOGIN = "No (public videos)"  # (the same words as the Download link window)
 WRAP = 440
 
@@ -239,6 +240,27 @@ class SettingsWindow(tk.Toplevel):
                              "you're logged in to the site with. Firefox works best; Chrome "
                              "and Edge lock their logins away from other programs.")
         self._folder_row(p, "Save in", folder, "Save downloads in")
+
+    def _page_captions(self, p):
+        model = _setting_var(tk.StringVar, "captions_model", captions.DEFAULT_MODEL)
+        if model.get() not in captions.MODELS:
+            model.set(captions.DEFAULT_MODEL)
+        language = _setting_var(tk.StringVar, "captions_language", "Detect it")
+        if language.get() not in captions.LANGUAGES:
+            language.set("Detect it")
+        self.caption_vars = (model, language)
+        self._note(p, "Make captions (in the editor's CAPTIONS row) turns a video's speech into "
+                      "captions with Whisper, on this computer: nothing is uploaded. The speech "
+                      "model is downloaded the first time it's used.")
+        self._choice_row(p, "Speech model", model, list(captions.MODELS), width=26,
+                         tip="Small: better words (466 MB download). Base: about twice as "
+                             "fast, with more mistakes (142 MB).")
+        self._choice_row(p, "Language", language, list(captions.LANGUAGES), width=16,
+                         tip="The language spoken in the videos. Detect it works it out from "
+                             "the first few minutes.")
+        self._note(p, "Long videos are done a few minutes at a time. Stopping keeps what's "
+                      "done, and Make captions carries on from there (also after closing "
+                      "GifMaker).")
 
     def _page_updates(self, p):
         ttk.Label(p, text=f"This is GifMaker {__version__}.").pack(anchor="w", pady=(0, 6))

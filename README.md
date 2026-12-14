@@ -82,6 +82,21 @@ video file (in %APPDATA%\GifMaker\markers.json, like seen marks), so they're bac
 you open it, and they follow the file when GifMaker renames or moves it (or when it's moved
 in Explorer). Timeline edit shows and adds markers on the chosen clip's video the same way.
 
+**Captions** turn a video's speech into text, on your computer (nothing is uploaded): click
+**Make captions** in the CAPTIONS row. It uses [Whisper](https://github.com/ggml-org/whisper.cpp),
+which GifMaker fetches the first time with its speech model (Small, 466 MB, or Base, 142 MB
+and about twice as fast: Settings › Captions, where you can also set the language or let it
+detect it). Long videos are fine: the sound is split at pauses into pieces of a few
+minutes, done one after another with the progress shown, and each finished piece is kept,
+so **■ Stop** (or closing GifMaker) loses nothing: **Continue** carries on from there. You
+can keep using GifMaker, and open other videos, while it works. The captions show over the
+video as it plays (untick **Show** to hide them); **List...** shows them all, with a search
+box: click one to jump there, fix its words or delete it. They're kept with the video like
+markers, and **Export .srt...** saves a subtitle file other players can use. Tick **Burn into
+saves** to draw them into the picture of the GIFs and videos you save (Make GIF, Save video,
+and Timeline edit, where it's **Captions** on the Save bar); otherwise a saved video keeps
+the captions of its parts as captions you can show or hide.
+
 The speed box, **Sound** switch and volume slider on the play bar set the playback speed (the sound keeps its
 pitch) and volume; the second, smaller slider (**Boost**) makes quiet videos up to 4x louder (very loud parts may distort). **Delete...** (or the Delete key) deletes the open video, after
 asking, to the Recycle Bin, and opens the next one in the folder.

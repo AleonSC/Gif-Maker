@@ -6,7 +6,9 @@ import re
 import sys
 import uuid
 
-from . import markers
+from . import captions  # noqa: F401  (its store, so captions follow their videos)
+from . import filestore
+from . import markers  # noqa: F401  (likewise)
 from . import seen
 
 
@@ -25,7 +27,7 @@ def send_to_trash(path):
     if sys.platform != "win32":
         os.remove(path)
         seen.forget(path)
-        markers.forget(path)
+        filestore.forget(path)
         return
     import ctypes
     from ctypes import wintypes
@@ -52,7 +54,7 @@ def send_to_trash(path):
     if result != 0 or op.fAnyOperationsAborted or os.path.exists(path):
         raise OSError(f"Windows couldn't move it to the Recycle Bin (code {result}).")
     seen.forget(path)
-    markers.forget(path)
+    filestore.forget(path)
 
 
 def free_name(folder, name):
@@ -77,7 +79,7 @@ def move_file(src, dst, tries=20, wait=0.15):
                 raise FileExistsError(f"{os.path.basename(dst)} is already there.")
             os.rename(src, dst)
             seen.moved(src, dst)
-            markers.moved(src, dst)
+            filestore.moved(src, dst)
             return
         except PermissionError:
             if attempt == tries - 1:
@@ -92,7 +94,7 @@ def move_file(src, dst, tries=20, wait=0.15):
         try:
             os.remove(src)
             seen.moved(src, dst)
-            markers.moved(src, dst)
+            filestore.moved(src, dst)
             return
         except OSError:
             if attempt == tries - 1:
@@ -281,7 +283,7 @@ def rename_all(folder, plan, on_progress=None):
     # seen / unseen marks go with the files
     pairs = [(os.path.join(folder, old), os.path.join(folder, new)) for old, new in plan]
     seen.moved_all(pairs)
-    markers.moved_all(pairs)
+    filestore.moved_all(pairs)
     return plan
 
 

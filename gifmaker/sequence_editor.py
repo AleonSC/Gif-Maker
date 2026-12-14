@@ -12,6 +12,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from . import captions
 from . import ffmpeg_tools as ff
 from . import markers
 from . import picture_edit as pe
@@ -142,6 +143,11 @@ class SequenceEditor(tk.Toplevel):
         self.crop_btn = toolbar.add(g, ttk.Button(g, text="Crop...", command=self.edit_crop),
                                     gap=10)
         Tooltip(self.crop_btn, lambda: self._crop_tip())
+        burn = toolbar.add(g, ttk.Checkbutton(g, text="Captions", variable=self.app.burn_captions),
+                           gap=8)
+        Tooltip(burn, "Draw the clips' captions (made in the main window) into the saved "
+                      "video. Without it, the saved video keeps them as captions you can "
+                      "show or hide.")
         self.save_btn = toolbar.add(g, ttk.Button(g, text="Save video...", command=self.save),
                                     gap=10)
         Tooltip(self.save_btn, "Join the clips, in order and trimmed, into one MP4 with sound")
@@ -882,14 +888,21 @@ class SequenceEditor(tk.Toplevel):
             self._goto_time(flags[i][0])
 
     def _carry_markers(self, dst):
-        """Give the saved video the markers of the parts of the clips it's made of."""
-        out, offset = [], 0.0
+        """Give the saved video the markers (and captions, unless they were drawn into
+        the picture) of the parts of the clips it's made of."""
+        out, caps, offset = [], [], 0.0
+        keep_captions = not getattr(self, "burned", False)
         for clip in self.clips:
             if not clip.image:
-                out += [(offset + t - clip.start, text) for t, text in markers.get(clip.path)
-                        if clip.start <= t < clip.end]
+                a, b = clip.start, clip.end
+                out += [(offset + t - a, text) for t, text in markers.get(clip.path)
+                        if a <= t < b]
+                if keep_captions:
+                    caps += [(offset + max(s, a) - a, offset + min(e, b) - a, text)
+                             for s, e, text in captions.get(clip.path) if e > a and s < b]
             offset += clip.length
         markers.put(dst, out)
+        captions.put(dst, caps)
 
     # ------------------------------------------------------------- crop
     def _cropped(self):
@@ -963,9 +976,16 @@ class SequenceEditor(tk.Toplevel):
             return
         w, h = self._output_size()
         fps = int(self.fps.get())
-        clips = [dict(path=c.path, start=c.start, end=c.end, sound=c.sound,
-                      has_audio=c.info.has_audio, image=c.image) for c in self.clips]
         crop = self._crop_px(w, h) if self._cropped() else None
+        burn = self.app.burn_captions.get()
+        drawn_on = (crop[0], crop[1]) if crop else (w, h)
+        clips = [dict(path=c.path, start=c.start, end=c.end, sound=c.sound,
+                      has_audio=c.info.has_audio, image=c.image,
+                      captions=captions.write_burn_files(captions.get(c.path),
+                                                         [(c.start, c.end)], drawn_on)
+                      if burn and not c.image else "")
+                 for c in self.clips]
+        self.burned = burn
         cmd = ff.build_sequence_command(self.ffmpeg, clips, dst, w, h, fps, crop=crop)
         if crop:
             w, h = crop[0], crop[1]

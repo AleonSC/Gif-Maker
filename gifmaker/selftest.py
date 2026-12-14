@@ -60,6 +60,20 @@ def run(report_path):
             made.append(f"{fmt} {os.path.getsize(dst)} bytes")
         return ", ".join(made)
 
+    def burnt_captions():
+        # Captions are drawn with ffmpeg's ass filter (libass) and a font from Windows.
+        from . import captions
+
+        draw = captions.write_burn_files([(0.1, 1.5, "Caption test")], [(0.0, 2.0)],
+                                         (320, 180))
+        dst = os.path.join(os.path.dirname(src), "captions.mp4")
+        err = ff.run_with_progress(ff.build_clip_command(exe, src, dst, [(0.0, 2.0)], True,
+                                                         captions=draw), 2.0)
+        assert err is None, err
+        segs = captions.parse_srt(captions.to_srt([(0.5, 1.25, "a, b")]))
+        assert segs == [(0.5, 1.25, "a, b")], segs
+        return f"{os.path.getsize(dst)} bytes"
+
     def stream_file():
         # .ts files (common for downloaded streams) crashed some older ffmpeg builds.
         ts = os.path.join(os.path.dirname(src), "stream.ts")
@@ -353,6 +367,7 @@ def run(report_path):
     check("video clip", video)
     check("pictures", pictures)
     check("stream (.ts) file", stream_file)
+    check("burnt-in captions", burnt_captions)
     check("picture fingerprints", fingerprints)
     check("renaming", renaming)
     check("delete to the Recycle Bin", recycle_bin)
