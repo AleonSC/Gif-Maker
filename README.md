@@ -29,9 +29,10 @@ result and Save below them.
    click and drag on the timeline / use the step buttons / Shift+←→ to find the part
    you want. While you drag, the preview shows quick keyframe thumbnails; the exact frame
    appears as soon as you stop. Rest the mouse on the timeline and a strip of frames
-   slides up showing the frames around that point; click one to jump exactly there (the
-   strip then centres on it, so its neighbours are one click away), and scroll over it
-   to space the frames 1 frame, 5 frames, 1 second or 5 seconds apart.
+   slides up showing the frames around that point. Rest on a frame to see it in the
+   preview (without moving there); click it to jump exactly there. Scroll over the strip
+   to load more frames on either side (up to 100 more in all), and Ctrl+scroll to space
+   them 1 frame, 5 frames, 1 second or 5 seconds apart.
 3. Set the clip by dragging the green (start) and red (end) markers on the timeline, with
    the **[** and **]** buttons on the play bar (or the `[` and `]` keys), which also work
    while the video plays, or by typing times like `12.5` or `1:02.25` into **Start** and

@@ -109,6 +109,7 @@ class GifMakerApp:
         self.video_token = 0  # bumped per opened video so stale work is ignored
         self.preview_image = None
         self.shown_t = None  # video time of the frame currently in the preview
+        self.peek_t = None  # a frame picker frame shown in the preview without going there
         self.thumbs = []  # (seconds, rgb24 bytes), filled in by a background thread
         self.thumbs_done = False
         self.thumb_size = (0, 0)
@@ -1078,6 +1079,7 @@ class GifMakerApp:
         self._markers_changed()
         self.video_token += 1
         self.shown_t = None
+        self.peek_t = None
         if not self.is_image:
             self._build_thumbs()
         self.start_text.set(ff.format_time(0))
@@ -1683,6 +1685,7 @@ class GifMakerApp:
         self.thumbs_done = False
         self.frame_want = None
         self.shown_t = None
+        self.peek_t = None
         self.preview_image = None
         self.canvas.itemconfig(self.canvas_img, image="")
         self.canvas.itemconfig(self.canvas_text, text="Open a video, or drag and drop one here.")
@@ -1944,6 +1947,24 @@ class GifMakerApp:
         if not self.frame_busy:
             self._launch_frame()
 
+    def peek(self, t):
+        """Show the frame at t in the preview without moving there (end_peek puts it back)."""
+        if not self.video_path or self.is_image or self.playing:
+            return
+        self.peek_t = t
+        self.shown_t = None
+        self._request_frame(t, exact=True)
+        self._show_caption(t)
+
+    def end_peek(self, restore=True):
+        if self.peek_t is None:
+            return
+        self.peek_t = None
+        if restore and self.video_path and not self.playing:
+            self.shown_t = None
+            self._request_frame(self.position.get(), exact=True)
+            self._show_caption(self.position.get())
+
     def _launch_frame(self):
         token, path, t, exact = self.frame_want
         self.frame_want = None
@@ -1966,7 +1987,7 @@ class GifMakerApp:
                 self.frame_busy = False
                 if not data or token != self.video_token or self.playing:
                     continue
-                pos = self.position.get()
+                pos = self.peek_t if self.peek_t is not None else self.position.get()
                 if self.shown_t is None or abs(t - pos) <= abs(self.shown_t - pos):
                     try:
                         self._display(tk.PhotoImage(data=data, format="ppm"), t, region)
@@ -2005,6 +2026,7 @@ class GifMakerApp:
             self._start_playback(*rng, clip=True)
 
     def _start_playback(self, start, end, clip):
+        self.peek_t = None
         self.play_clip = clip
         size = self._frame_size()
         fps = min(self.video_fps, MAX_PLAYBACK_FPS)
