@@ -120,6 +120,7 @@ class GifMakerApp:
         self.frame_want = None
         self.frame_queue = queue.Queue()
         self.settle_job = None
+        self.resume_play = None  # (end, clip) to carry on playing after a timeline drag
         self.busy = False
         self.cancel_requested = False
         self.fullscreen = False
@@ -630,7 +631,7 @@ class GifMakerApp:
 
         # Timeline across the full width, with the time and fullscreen on the right.
         scrub = self.scrub_bar = ttk.Frame(main)
-        self.timeline = Timeline(scrub, on_seek=self._on_drag, on_seek_end=self._settle,
+        self.timeline = Timeline(scrub, on_seek=self._on_drag, on_seek_end=self._seek_end,
                                  on_marker=self._on_marker, on_section=self._select_section,
                                  on_flag=self._goto_flag,
                                  on_hover=lambda t, x: self.frame_picker.hover(t, x))
@@ -1897,6 +1898,8 @@ class GifMakerApp:
     def _on_drag(self, t):
         if not self.video_path:
             return
+        if self.playing:  # carry on playing from wherever the mouse is let go
+            self.resume_play = (self.player.end, self.play_clip)
         self.stop_playback()
         self.position.set(t)
         self._show_time(t)
@@ -1913,12 +1916,24 @@ class GifMakerApp:
         if self.video_path and not self.playing:
             self._request_frame(self.position.get(), exact=True)
 
-    def _seek(self, t):
+    def _seek_end(self):
+        """The timeline was let go: carry on playing if it was playing."""
+        resume, self.resume_play = self.resume_play, None
+        if resume and self.video_path and self.position.get() < self.duration - 0.05:
+            self._start_playback(self.position.get(), *resume)
+        else:
+            self._settle()
+
+    def _seek(self, t, keep_playing=False):
+        resume = (self.player.end, self.play_clip) if keep_playing and self.playing else None
         self.stop_playback()
         t = min(self.duration, max(0.0, t))
         self.position.set(t)
         self._show_time(t)
-        self._settle()
+        if resume and t < self.duration - 0.05:
+            self._start_playback(t, *resume)
+        else:
+            self._settle()
 
     def _show_thumb(self, t):
         """Show the cached keyframe for time t. Returns False if it isn't cached yet."""
@@ -2351,7 +2366,7 @@ class GifMakerApp:
             delta = -1.0 / self.video_fps
         elif delta == "+f":
             delta = 1.0 / self.video_fps
-        self._seek(self.position.get() + delta)
+        self._seek(self.position.get() + delta, keep_playing=True)
 
     def goto(self, var):
         try:
