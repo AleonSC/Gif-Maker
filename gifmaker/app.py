@@ -850,6 +850,10 @@ class GifMakerApp:
         self._repack()  # no file yet: hide the picture tools
 
         self._bind_editor("<space>", lambda e: self._key_set(e, self.toggle_play))
+        # A clicked button keeps the focus, and Space would press it again: in the
+        # editor's own window Space plays or pauses instead.
+        for cls in ("TButton", "TCheckbutton"):
+            self.root.bind_class(cls, "<space>", self._space_on_button)
         self._bind_editor("<Left>", lambda e: self._key_file(e, -1))
         self._bind_editor("<Right>", lambda e: self._key_file(e, 1))
         self._bind_editor("<Shift-Left>", lambda e: self._key_step(e, "-f"))
@@ -890,6 +894,13 @@ class GifMakerApp:
         req_h = main.winfo_reqheight() - PREVIEW_H + MIN_VIEW_H
         self.root.minsize(bar.winfo_reqwidth() + 20, req_h)
         self.root.geometry(f"{self.root.winfo_reqwidth()}x{self.root.winfo_reqheight()}")
+
+    def _space_on_button(self, event):
+        if self.view == "editor" and event.widget.winfo_toplevel() is self.root:
+            self.toggle_play()
+        else:
+            event.widget.tk.call("ttk::button::activate", event.widget)  # Tk's usual press
+        return "break"
 
     def _bind_editor(self, sequence, fn):
         """A key for the editor only: in the library it does nothing here (the library
