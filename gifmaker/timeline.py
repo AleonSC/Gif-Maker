@@ -17,6 +17,9 @@ COLORS = {
 }
 LANE_TOP = 47  # the strip under the track that shows the saved sections
 FLAG_H = 14  # the strip at the bottom that shows the video's markers
+ZOOM_MIN_SECONDS = 1.0  # the narrowest stretch of video the track can be zoomed in to
+ZOOM_STEP = 1.25  # how much one wheel notch zooms
+SHIFT = 0x1  # Tk's event.state bit for the Shift key
 
 
 class Timeline(tk.Canvas):
@@ -35,6 +38,11 @@ class Timeline(tk.Canvas):
 
     The video's markers (notes at points in time) show as blue flags in a strip at the
     bottom, with their text on hover, when on_flag is given.
+
+    The mouse wheel zooms in on the part under the mouse (to tell apart markers that
+    are close together on a long video); Shift + wheel scrolls along. While zoomed in,
+    a thin bar under the track shows which part of the video is in view, and the view
+    follows the playhead.
     """
 
     def __init__(self, master, on_seek, on_seek_end, on_marker, on_section=None,
@@ -62,21 +70,33 @@ class Timeline(tk.Canvas):
         self.start = 0.0
         self.end = 0.0
         self.dragging = None  # None, "seek", "start" or "end"
+        self.view = None  # (from, to) in seconds while zoomed in; None shows it all
         self.bind("<Configure>", lambda e: self.redraw())
         self.bind("<Button-1>", self._press)
         self.bind("<B1-Motion>", self._motion)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Motion>", self._hover)
         self.bind("<Leave>", lambda e: (self._tip(None), self.on_hover(None, None)))
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind(seq, self._wheel)
 
     # ------------------------------------------------------------ public
     def set_duration(self, duration):
         self.duration = max(0.0, duration)
+        self.view = None
         self.redraw()
 
     def set_position(self, t):
         self.position = t
-        self._draw_playhead()
+        if self.view and self.dragging is None and not self.view[0] <= t <= self.view[1]:
+            # The playhead went out of view: page along so it's near the left again.
+            v0, v1 = self.view
+            n = v1 - v0
+            v0 = min(max(0.0, t - n * 0.05), self.duration - n)
+            self.view = (v0, v0 + n)
+            self.redraw()
+        else:
+            self._draw_playhead()
 
     def set_range(self, start, end):
         self.start, self.end = start, end
@@ -92,13 +112,25 @@ class Timeline(tk.Canvas):
         self.redraw()
 
     # ---------------------------------------------------------- geometry
+    def _span(self):
+        return self.view or (0.0, self.duration)
+
     def _x(self, t):
         w = self.winfo_width() - 2 * MARGIN
-        return MARGIN + (t / self.duration * w if self.duration else 0)
+        v0, v1 = self._span()
+        return MARGIN + ((t - v0) / (v1 - v0) * w if v1 > v0 else 0)
 
     def _t(self, x):
         w = max(1, self.winfo_width() - 2 * MARGIN)
-        return min(self.duration, max(0.0, (x - MARGIN) / w * self.duration))
+        v0, v1 = self._span()
+        return min(v1, max(v0, v0 + (x - MARGIN) / w * (v1 - v0)))
+
+    def _in_view(self, t):
+        v0, v1 = self._span()
+        return v0 <= t <= v1
+
+    def _clamp_x(self, x):
+        return min(self.winfo_width() - MARGIN, max(MARGIN, x))
 
     def _section_at(self, x):
         t = self._t(x)
@@ -109,7 +141,10 @@ class Timeline(tk.Canvas):
     def _flag_at(self, x):
         if not self.duration or not self.flags:
             return None
-        best = min(range(len(self.flags)), key=lambda i: abs(self._x(self.flags[i][0]) - x))
+        shown = [i for i in range(len(self.flags)) if self._in_view(self.flags[i][0])]
+        if not shown:
+            return None
+        best = min(shown, key=lambda i: abs(self._x(self.flags[i][0]) - x))
         return best if abs(self._x(self.flags[best][0]) - x) <= GRAB else None
 
     def _in_flags(self, y):
@@ -118,7 +153,9 @@ class Timeline(tk.Canvas):
     def _marker_at(self, x):
         if not self.duration:
             return None
-        ds, de = abs(x - self._x(self.start)), abs(x - self._x(self.end))
+        far = float("inf")
+        ds = abs(x - self._x(self.start)) if self._in_view(self.start) else far
+        de = abs(x - self._x(self.end)) if self._in_view(self.end) else far
         if min(ds, de) > GRAB:
             return None
         if ds == de:  # markers on top of each other: pick by side
@@ -139,6 +176,8 @@ class Timeline(tk.Canvas):
             if self.on_flag:
                 y = self.flag_top
                 for t, _text in self.flags:
+                    if not self._in_view(t):
+                        continue
                     x = self._x(t)
                     self.create_line(x, 14, x, 30, fill=COLORS["flag"], width=1, dash=(2, 2))
                     self.create_line(x, y + 1, x, y + FLAG_H - 1, fill=COLORS["flag"], width=2)
@@ -146,27 +185,67 @@ class Timeline(tk.Canvas):
                                         fill=COLORS["flag"], outline=COLORS["flag"])
             for i in order:
                 s, e = self.sections[i]
+                v0, v1 = self._span()
+                if e < v0 or s > v1:
+                    continue
                 sel = i == self.selected
-                self.create_rectangle(self._x(s), LANE_TOP, max(self._x(e), self._x(s) + 2),
+                xs, xe = self._clamp_x(self._x(s)), self._clamp_x(self._x(e))
+                self.create_rectangle(xs, LANE_TOP, max(xe, xs + 2),
                                       LANE_TOP + 12, width=2 if sel else 1, outline="#7a4a00",
                                       fill=COLORS["section_selected" if sel else "section"])
             xs, xe = self._x(self.start), self._x(self.end)
-            self.create_rectangle(xs, 14, xe, 30, fill=theme.colors["range"], width=0)
+            if xe >= MARGIN and xs <= w - MARGIN:
+                self.create_rectangle(self._clamp_x(xs), 14, self._clamp_x(xe), 30,
+                                      fill=theme.colors["range"], width=0)
             for x, color, sign in ((xs, COLORS["start"], 1), (xe, COLORS["end"], -1)):
+                if not MARGIN - 1 <= x <= w - MARGIN + 1:
+                    continue  # zoomed in, and this marker is out of view
                 self.create_line(x, 6, x, 38, fill=color, width=2)
                 # a flag pointing into the loop, easy to grab
                 self.create_polygon(x, 30, x, 42, x + 9 * sign, 36, fill=color, outline=color)
                 self.create_polygon(x, 2, x, 14, x + 9 * sign, 8, fill=color, outline=color)
+            if self.view:  # which part of the whole video is in view
+                full = w - 2 * MARGIN
+                a = MARGIN + self.view[0] / self.duration * full
+                b = MARGIN + self.view[1] / self.duration * full
+                self.create_rectangle(MARGIN, 43, w - MARGIN, 45, fill=theme.colors["track"], width=0)
+                self.create_rectangle(a, 42, max(b, a + 3), 46, fill=theme.colors["playhead"], width=0)
         self._draw_playhead()
 
     def _draw_playhead(self):
         self.delete("playhead")
-        if not self.duration:
+        if not self.duration or not self._in_view(self.position):
             return
         x = self._x(self.position)
         self.create_line(x, 10, x, 34, fill=theme.colors["playhead"], width=2, tags="playhead")
         self.create_oval(x - 5, 17, x + 5, 27, fill="white", outline=theme.colors["playhead"],
                          width=2, tags="playhead")
+
+    # ------------------------------------------------------------- zoom
+    def _wheel(self, event):
+        if not self.duration or self.dragging:
+            return "break"
+        up = event.num == 4 or getattr(event, "delta", 0) > 0
+        v0, v1 = self._span()
+        n = v1 - v0
+        if event.state & SHIFT:  # scroll along
+            if self.view:
+                shift = n * 0.2 * (-1 if up else 1)
+                v0 = min(max(0.0, v0 + shift), self.duration - n)
+                self.view = (v0, v0 + n)
+        else:  # zoom in or out around the mouse
+            t = self._t(event.x)
+            new = n / ZOOM_STEP if up else n * ZOOM_STEP
+            new = min(self.duration, max(min(ZOOM_MIN_SECONDS, self.duration), new))
+            if new >= self.duration * 0.999:
+                self.view = None
+            else:
+                a = min(max(0.0, t - (t - v0) * new / n), self.duration - new)
+                self.view = (a, a + new)
+        self._tip(None)
+        self.on_hover(None, None)
+        self.redraw()
+        return "break"
 
     # ------------------------------------------------------------- mouse
     def _tip(self, text, x=0):
