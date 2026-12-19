@@ -15,6 +15,7 @@ from .player import Player
 from .tooltip import Tooltip
 
 VIEW_W, VIEW_H = 720, 480
+CLIP_BAR_H = 16  # height of the clip's little timeline under the preview
 HANDLE = 10  # grab distance for crop corners, in pixels
 MIN_CROP_PX = 16  # smallest crop, in output pixels
 ASPECTS = {
@@ -127,6 +128,9 @@ class ExportDialog(tk.Toplevel):
         self.canvas.bind("<ButtonRelease-1>", self._release)
         self.loupe = Loupe(self)
         self.canvas.bind("<Motion>", self._hover)
+        self.clip_bar = None
+        if self.mode in ("gif", "video"):
+            self._build_clip_bar(left)
         self.hint = ttk.Label(left, style="Muted.TLabel")
         self.hint.pack(anchor="w", pady=(6, 0))
 
@@ -181,6 +185,79 @@ class ExportDialog(tk.Toplevel):
                              "(the original goes to the Recycle Bin)")
         ttk.Button(foot, text="Cancel", command=self.close).pack(fill="x", pady=(4, 0))
         self._update_labels()
+
+    def _build_clip_bar(self, parent):
+        """A small timeline of the clip under the preview: where the preview is in it,
+        and click or drag to jump there (when it plays forwards)."""
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=(6, 0))
+        self.clip_time = ttk.Label(row, width=16, anchor="e", style="Muted.TLabel")
+        self.clip_time.pack(side="right", padx=(8, 0))
+        self.clip_bar = tk.Canvas(row, height=CLIP_BAR_H, highlightthickness=0,
+                                  bg=theme.colors["bg"], cursor="hand2")
+        self.clip_bar.pack(side="left", fill="x", expand=True)
+        self.clip_pos = None  # where the preview is, in seconds into the clip
+        self.clip_drag = False
+        self.clip_bar.bind("<Configure>", lambda e: self._draw_clip_bar())
+        self.clip_bar.bind("<Button-1>", self._clip_press)
+        self.clip_bar.bind("<B1-Motion>", self._clip_motion)
+        self.clip_bar.bind("<ButtonRelease-1>", self._clip_release)
+        Tooltip(self.clip_bar, "Where the preview is in the clip: click or drag to jump")
+
+    def _clip_span(self):
+        start, end = self._sections()[self.section]
+        return start, max(start, end)
+
+    def _clip_seekable(self):
+        return not self.showing_result and (self.mode == "video" or self.direction == "Forward")
+
+    def _draw_clip_bar(self):
+        bar = self.clip_bar
+        if bar is None:
+            return
+        bar.delete("all")
+        w, h = bar.winfo_width(), CLIP_BAR_H
+        start, end = self._clip_span()
+        length = end - start
+        bar.create_rectangle(0, h // 2 - 3, w, h // 2 + 3, fill=theme.colors["track"], width=0)
+        pos = self.clip_pos
+        if pos is None or length <= 0 or self.showing_result:
+            self.clip_time.config(text="")
+            return
+        pos = min(length, max(0.0, pos))
+        x = pos / length * w
+        bar.create_rectangle(0, h // 2 - 3, x, h // 2 + 3, fill=theme.colors["range"], width=0)
+        bar.create_oval(x - 5, h // 2 - 5, x + 5, h // 2 + 5, fill="white",
+                        outline=theme.colors["playhead"], width=2)
+        n = len(self._sections())
+        which = f"{self.section + 1}/{n}  " if n > 1 else ""
+        self.clip_time.config(text=f"{which}{pos:.1f} / {length:.1f} s")
+
+    def _clip_x_to_pos(self, x):
+        start, end = self._clip_span()
+        return min(1.0, max(0.0, x / max(1, self.clip_bar.winfo_width()))) * (end - start)
+
+    def _clip_press(self, event):
+        if not self._clip_seekable():
+            return
+        self.clip_drag = True
+        self._clip_motion(event)
+
+    def _clip_motion(self, event):
+        if self.clip_drag:
+            self.clip_pos = self._clip_x_to_pos(event.x)
+            self._draw_clip_bar()
+
+    def _clip_release(self, event):
+        if not self.clip_drag:
+            return
+        self.clip_drag = False
+        start, end = self._clip_span()
+        pos = self._clip_x_to_pos(event.x)
+        if pos >= end - start - 0.05:
+            pos = 0.0  # let go at the very end: start the clip again
+        self.clip_pos = pos
+        self._reload(at=start + pos)
 
     def _build_options(self, parent):
         """The animation's options, label beside box; the preview follows every change."""
@@ -364,8 +441,9 @@ class ExportDialog(tk.Toplevel):
         self._draw_crop()
 
     # ----------------------------------------------------------- preview
-    def _reload(self):
-        """Fit the rotated frame in the view and (re)start the preview."""
+    def _reload(self, at=None):
+        """Fit the rotated frame in the view and (re)start the preview (from `at`,
+        a time in the video, rather than the clip's start)."""
         if self.showing_result:
             self._play_result()
             return
@@ -375,13 +453,17 @@ class ExportDialog(tk.Toplevel):
         self.box = ((VIEW_W - dw) // 2, (VIEW_H - dh) // 2, dw, dh)
         self.canvas.coords(self.image_item, self.box[0], self.box[1])
         rot = ff.transform_filters(self.rotate, self.flip)
-        if self.mode == "gif":
+        if self.mode in ("gif", "video"):
             start, end = self._sections()[self.section]
+            if at is not None and start <= at < end:
+                start = at
+            self.clip_pos = start - self._sections()[self.section][0]
+            self._draw_clip_bar()
+        if self.mode == "gif":
             self.player.start(self.app.video_path, start, (dw, dh), self.fps,
                               duration=end - start, pre_vf=rot, speed=self.speed,
                               post_vf=self._live_filters(dw, dh))
         elif self.mode == "video":
-            start, end = self._sections()[self.section]
             self.player.muted = not self.app.sound.get()
             self.player.volume, self.player.boost = self.app.gain_settings()
             self.player.start(self.app.video_path, start, (dw, dh), self.fps,
@@ -420,11 +502,22 @@ class ExportDialog(tk.Toplevel):
         if token == self.grab_token and data and not self.closed:
             self._on_frame(0, data)
 
-    def _on_frame(self, _t, data):
+    def _on_frame(self, t, data):
         try:
             self.photo.configure(data=data, format="ppm")
         except tk.TclError:
             pass
+        if self.clip_bar is not None and not self.showing_result and not self.clip_drag:
+            start, end = self._clip_span()
+            # Frames' times count up from the clip's start (or the point jumped to).
+            # Played backwards, the frame shown is that far from the end instead.
+            pos = t - start
+            if self.direction == "Reverse" and self.mode == "gif":
+                pos = (end - start) - pos
+            elif self.direction == "Boomerang" and self.mode == "gif" and pos > end - start:
+                pos = 2 * (end - start) - pos
+            self.clip_pos = pos
+            self._draw_clip_bar()
 
     def _restart_loop(self):
         if not self.showing_result:  # next section, then round again
@@ -489,6 +582,7 @@ class ExportDialog(tk.Toplevel):
         self.canvas.delete("crop")
         self.canvas.config(cursor="")
         self._update_labels()
+        self._draw_clip_bar()  # (empty: the result plays as a whole)
         self._play_result()
 
     def _play_result(self):
