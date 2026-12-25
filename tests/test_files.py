@@ -90,8 +90,7 @@ class OpenFileTest(FileTest):
         self.until(lambda: self.open_name == "b 1.png", "opened the one before")
 
     def test_delete_the_only_file(self):
-        for name in FILES[1:]:
-            os.remove(self.path(name))
+        self.remove(*map(self.path, FILES[1:]))
         self.app.files_changed()
         self.open("a 1.mp4")
         self.press("Delete")
@@ -185,8 +184,7 @@ class OpenFileTest(FileTest):
         self.until(lambda: os.listdir(self.sorted), "moved")
 
     def test_sort_failing_stays_put(self):
-        for name in FILES[1:]:
-            os.remove(self.path(name))
+        self.remove(*map(self.path, FILES[1:]))
         self.app.files_changed()
         self.open("a 1.mp4")
         with mock.patch.object(files, "move_file", side_effect=OSError("disk full")):
@@ -216,7 +214,7 @@ class OpenFileTest(FileTest):
         self.open("a 1.mp4")
         self.press("1")
         self.until(lambda: self.app.last_sort, "moved")
-        os.remove(os.path.join(self.sorted, "a 1.mp4"))
+        self.remove(os.path.join(self.sorted, "a 1.mp4"))
         self.press("Control-z")
         self.assertIn("isn't", self.status)
         self.assertEqual(self.open_name, "a 2.mp4")
@@ -231,7 +229,7 @@ class OpenFileTest(FileTest):
 
     def test_deleted_outside(self):
         self.open("a 1.mp4")
-        os.remove(self.path("a 2.mp4"))
+        self.remove(self.path("a 2.mp4"))
         self.press("Right")
         self.until(lambda: self.open_name == "a 10.mp4", "skipped it")
 

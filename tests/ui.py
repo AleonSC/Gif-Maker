@@ -200,6 +200,19 @@ class AppTest(unittest.TestCase):
         self.assertIn(text, " ".join(map(str, shown[0][1:])))
         self.asked.remove(shown[0])
 
+    def remove(self, *paths):
+        """Delete files behind the app's back, once nothing is reading them (Windows won't
+        delete an open file, and their thumbnails may still be being made)."""
+        def gone(path):
+            try:
+                os.remove(path)
+            except PermissionError:
+                return False
+            return True
+
+        for path in paths:
+            self.until(lambda: gone(path), f"deleted {path}")
+
     def windows(self, kind=tk.Toplevel):
         return [w for w in self.root.winfo_children() if isinstance(w, kind) and w.winfo_viewable()]
 
