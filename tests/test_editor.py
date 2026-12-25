@@ -3,7 +3,7 @@
 import os
 from unittest import mock
 
-from gifmaker import captions, markers, theme
+from gifmaker import captions, markers, settings_window, theme
 from gifmaker import picture_edit as pe
 
 from .ui import FFMPEG, FILES, SECONDS, AppTest
@@ -350,9 +350,10 @@ class ToolTest(AppTest):
                     getattr(window, "close", window.destroy)()
 
     def test_settings_and_shortcuts(self):
-        self.app.open_settings()
-        self.root.update()
-        self.assertTrue(self.app.settings_window.winfo_viewable())
+        for page in settings_window.PAGES:
+            self.app.open_settings(page)
+            self.root.update()
+            self.assertTrue(self.app.settings_window.winfo_viewable())
         self.app.open_sort_keys()  # a page of the same window
         self.app.open_shortcuts()
         self.root.update()
