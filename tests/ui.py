@@ -170,10 +170,13 @@ class AppTest(unittest.TestCase):
         self.root.update()
 
     def open(self, name):
-        """Open a file in the editor and wait for its picture."""
+        """Open a file in the editor and wait until its picture is up. (It's drawn again a
+        moment after opening or resizing, which would restart whatever a test plays.)"""
         self.app.open_video(self.path(name))
         self.assertEqual(self.open_name, name)
-        self.until(lambda: self.app.shown_t is not None, f"showed {name}")
+        self.root.update()
+        self.until(lambda: self.app.shown_t is not None and not self.app.resize_job
+                   and not self.app.zoom_job, f"showed {name}")
 
     def press(self, key, widget=None):
         """Press a key ("space", "Control-z", "s", "1") in the editor, the library or widget."""
