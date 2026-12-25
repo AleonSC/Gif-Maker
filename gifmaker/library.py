@@ -751,3 +751,8 @@ class LibraryView(ttk.Frame):
 
     def hidden(self):
         self.preview.stop()
+
+    def close(self):
+        """GifMaker is closing: stop playing and making thumbnails."""
+        self.preview.stop()
+        self.browser.close()

@@ -17,6 +17,7 @@ from . import sort_keys
 from . import theme
 from . import ui_thread
 from . import updater
+from .main_window.slideshow import SLIDE_SECONDS
 from .tooltip import Tooltip
 from .version import __version__
 
@@ -187,8 +188,6 @@ class SettingsWindow(tk.Toplevel):
             pass
 
     def _page_slideshow(self, p):
-        from .app import SLIDE_SECONDS  # (here: app imports this module)
-
         app = self.app
         self._note(p, "Start a slideshow from Tools in the library, or with F5 in the editor. "
                       "Esc stops it.")

@@ -460,6 +460,7 @@ def run(report_path):
         # (with the computer's sound if there's anything to record it from)
         import queue
         import time
+        import tkinter as tk
         from . import screen_recorder as rec
         from . import ui_thread
 
@@ -478,6 +479,8 @@ def run(report_path):
             try:
                 ui_thread._calls.get(timeout=0.5)()
             except queue.Empty:
+                pass
+            except tk.TclError:  # left over from a window that has closed (as in ui_thread)
                 pass
         assert done, "never finished"
         path, error = done[0]
