@@ -85,6 +85,7 @@ MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | ff.IMAGE_EXTENSIONS  # what folder browsin
 _NO_SHORTCUT_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Button, ttk.Checkbutton)
 # The arrow keys go between files unless a box is being typed in (a focused button is fine).
 SHIFT = 0x1  # Tk's event.state bit for the Shift key
+DOT = "  \u00B7  "  # between a file's details
 _TYPING_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox)
 
 
@@ -589,7 +590,7 @@ class GifMakerApp:
             button.pack(side="right", padx=(4, 0))
             Tooltip(button, tip)
         # The name, bold like the library's title, and its details muted beside it.
-        # width=1 on the details: a long name cuts them off rather than widening the window.
+        # width=1 on the details: a long name leaves them less room, not a wider window.
         self.file_label = ttk.Label(top, text="No file open", style="Muted.TLabel")
         self.file_label.pack(side="left", padx=(16, 0))
         Tooltip(self.file_label, lambda: f"{self.video_path}\nDouble-click to rename it"
@@ -597,6 +598,9 @@ class GifMakerApp:
         self.file_label.bind("<Double-Button-1>", lambda e: self.start_rename())
         self.file_info = ttk.Label(top, style="Muted.TLabel", width=1)
         self.file_info.pack(side="left", fill="x", expand=True, padx=(16, 12))
+        self.file_info.bind("<Configure>", lambda e: self._fit_details())
+        self.file_details = []  # the length, size...: as many as fit are shown
+        Tooltip(self.file_info, lambda: DOT.join(self.file_details) or "No file open")
         self.rename_entry = None
         top_line = ttk.Separator(main, orient="horizontal")
 
@@ -930,6 +934,14 @@ class GifMakerApp:
         self.root.geometry(f"{self.root.winfo_reqwidth()}x{max(height, others + MIN_VIEW_H)}")
         windows.remember(self.root, "main")
 
+    def _fit_details(self):
+        """Show as many of the open file's details as there's room for."""
+        measure = font.nametofont("TkDefaultFont").measure
+        shown = list(self.file_details)
+        while shown and measure(DOT.join(shown)) > self.file_info.winfo_width() - 2:
+            shown.pop()
+        self.file_info.config(text=DOT.join(shown))
+
     def _show_tab(self, name, remember=False):
         """Show the sections', markers' or captions' controls (remember: next time too)."""
         self.edit_tab.set(name)
@@ -1164,7 +1176,8 @@ class GifMakerApp:
             if not info.has_audio:
                 details.append("no sound")
         self.file_label.config(text=os.path.basename(path), style="Title.TLabel")
-        self.file_info.config(text="  \u00B7  ".join(details))
+        self.file_details = details
+        self._fit_details()
         self.timeline.set_duration(duration)
         self._markers_changed()
         self.video_token += 1
@@ -1826,7 +1839,8 @@ class GifMakerApp:
         self.canvas.itemconfig(self.canvas_img, image="")
         self.canvas.itemconfig(self.canvas_text, text="Open a video, or drag and drop one here.")
         self.file_label.config(text="No file open", style="Muted.TLabel")
-        self.file_info.config(text="")
+        self.file_details = []
+        self._fit_details()
         self.sound_check.config(state="normal")
         self.position.set(0.0)
         self._show_time(0)
