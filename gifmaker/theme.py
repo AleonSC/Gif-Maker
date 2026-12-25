@@ -86,6 +86,10 @@ def _style_dark(style, root):
     style.map("TButton", background=[("pressed", c["button_pressed"]), ("active", c["button_hover"]),
                                      ("disabled", c["bg"])],
               lightcolor=[("pressed", c["button_pressed"])], darkcolor=[("pressed", c["button_pressed"])])
+    # (tabs and filters: clam's own hover colour is nearly white, like the text on it)
+    style.map("Toolbutton", background=[("disabled", c["bg"]), ("pressed", c["button_pressed"]),
+                                        ("active", c["button_hover"])],
+              lightcolor=[("pressed", c["button_pressed"])], darkcolor=[("pressed", c["button_pressed"])])
     for widget in ("TCheckbutton", "TRadiobutton"):
         style.configure(widget, indicatorbackground=c["field"], indicatorforeground=c["fg"])
         style.map(widget, background=[("active", c["bg"])],
@@ -121,6 +125,8 @@ def _style_clam_light(style):
     style.map(".", foreground=[("disabled", "#999999")], background=[("disabled", bg)])
     style.configure("TButton", background=bg)
     style.map("TButton", background=[("pressed", "#bab5ab"), ("active", "#eeebe7"), ("disabled", bg)],
+              lightcolor=[("pressed", "#bab5ab")], darkcolor=[("pressed", "#bab5ab")])
+    style.map("Toolbutton", background=[("disabled", bg), ("pressed", "#bab5ab"), ("active", "#eeebe7")],
               lightcolor=[("pressed", "#bab5ab")], darkcolor=[("pressed", "#bab5ab")])
     for widget in ("TCheckbutton", "TRadiobutton"):
         style.configure(widget, indicatorbackground="#ffffff", indicatorforeground="#000000")

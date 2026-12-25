@@ -44,7 +44,7 @@ from .player import Player
 from .quick_look import QuickLook
 from .library import LibraryView
 from .settings_window import SettingsWindow
-from .file_actions import FileActions
+from .file_actions import FileActions, same
 from .timeline import Timeline
 from .tooltip import Tooltip
 from .version import __version__
@@ -99,6 +99,7 @@ class GifMakerApp:
             pass
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.video_path = None
+        self.video_stamp = None  # its modified time and size when it was opened
         self.duration = 0.0
         self.video_fps = 0.0
         self.video_width = 0
@@ -122,6 +123,7 @@ class GifMakerApp:
         self.settle_job = None
         self.resume_play = None  # (end, clip) to carry on playing after a timeline drag
         self.busy = False
+        self.save_progress = tk.DoubleVar(value=0.0)  # how far the save under way is, 0..1
         self.cancel_requested = False
         self.fullscreen = False
         self.grid_window = None
@@ -243,8 +245,7 @@ class GifMakerApp:
         """Open a video another window made (a recording, a timeline edit) in this one."""
         self.root.deiconify()
         self.root.lift()
-        if not self.busy:
-            self.open_video(path)
+        self.open_video(path)
 
     def open_recorder(self):
         if self.recorder_window is not None and self.recorder_window.winfo_exists():
@@ -276,7 +277,8 @@ class GifMakerApp:
 
     def _recorded(self, path, note):
         self.open_saved(path)
-        self.status.set(f"Recorded {os.path.basename(path)}{note}.")
+        if not self.busy:  # (else it says to wait for the save)
+            self.status.set(f"Recorded {os.path.basename(path)}{note}.")
 
     def open_rename_tool(self, folder=None):
         """Open the folder renaming tool (on folder, else the current video's), or bring
@@ -747,7 +749,8 @@ class GifMakerApp:
                                              state="disabled")
         self.remove_section_btn.pack(side="left")
         Tooltip(self.remove_section_btn, "Remove the section you're editing")
-        self.clear_sections_btn = ttk.Button(sec, text="Clear all", command=self.clear_sections)
+        self.clear_sections_btn = ttk.Button(sec, text="Clear all...",
+                                             command=self.ask_clear_sections)
         self.clear_sections_btn.pack(side="left", padx=(4, 10))
         self.section_label = ttk.Label(sec, style="Muted.TLabel", width=1)
         self.section_label.pack(side="left", fill="x", expand=True)
@@ -828,7 +831,8 @@ class GifMakerApp:
         statusbar = ttk.Frame(main, padding=(12, 4))
         status_line = ttk.Separator(main, orient="horizontal")
         self.cancel_btn = ttk.Button(statusbar, text="Cancel", command=self.cancel)
-        self.progress = ttk.Progressbar(statusbar, maximum=1.0, length=160)
+        self.progress = ttk.Progressbar(statusbar, maximum=1.0, length=160,
+                                        variable=self.save_progress)
         self.update_btn = ttk.Button(statusbar, command=self.install_update)
         self.status_label = ttk.Label(statusbar, textvariable=self.status, style="Muted.TLabel",
                                       width=1)
@@ -1050,13 +1054,21 @@ class GifMakerApp:
     # ----------------------------------------------------------- loading
     def open_video(self, path=None, show=True):
         """Open path (or ask for a file) in the editor; show=False stays in the library
-        if that's showing."""
+        if that's showing. From the library, the file that's still open is shown again
+        as it was left, with its clip and sections."""
         if self.busy:
+            self.status.set("Wait for the save to finish (or cancel it), then open "
+                            + (f"{os.path.basename(path)} again." if path else "the file."))
             return
         self.stop_playback()
         path = path or filedialog.askopenfilename(title="Open a video or picture",
                                                   filetypes=OPEN_TYPES)
         if not path:
+            return
+        if show and self.view == "library" and self.is_open(path):
+            self.show_editor()
+            self._update_nav()
+            self.status.set("")
             return
         if not self._leave_picture(path):
             return
@@ -1074,6 +1086,7 @@ class GifMakerApp:
         if show:
             self.show_editor()
         self.video_path = path
+        self.video_stamp = self._file_stamp(path)
         self.pic_edit = dict(pe.NO_EDIT)
         if self.crop_box:
             self._end_crop()
@@ -1122,6 +1135,19 @@ class GifMakerApp:
             self._prefetch_neighbours()
         if self.slideshow:
             self._slide_schedule()
+
+    @staticmethod
+    def _file_stamp(path):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    def is_open(self, path):
+        """Whether path is the file open in the editor (and hasn't changed since)."""
+        return same(path, self.video_path) and self.video_stamp is not None and \
+            self._file_stamp(path) == self.video_stamp
 
     # ------------------------------------------------- folder navigation
     def _folder_videos(self):
@@ -2749,6 +2775,14 @@ class GifMakerApp:
             self.section_sel = None
             self._sections_changed()
 
+    def ask_clear_sections(self):
+        """The Clear all button."""
+        n = len(self.sections)
+        if n and messagebox.askyesno(
+                "Clear sections", f"Clear your {n} section{'s' if n > 1 else ''}? "
+                "This can't be undone.", icon="warning"):
+            self.clear_sections()
+
     def clear_sections(self):
         self.sections, self.section_sel = [], None
         self._sections_changed()
@@ -3004,7 +3038,7 @@ class GifMakerApp:
                     ui_thread.call(lambda k=k: self.status.set(f"Saving {k + 1} of {n}..."))
 
                 def progress(frac, k=k):
-                    ui_thread.call(lambda: self.progress.config(value=(k + frac) / n))
+                    ui_thread.call(lambda: self.save_progress.set((k + frac) / n))
 
                 err = ff.run_with_progress(cmd, seconds, progress, lambda: self.cancel_requested)
                 if err:
@@ -3023,7 +3057,8 @@ class GifMakerApp:
         self.cancel_requested = False
         for button in (self.make_btn, self.video_btn, self.snap_btn):
             button.config(state="disabled" if busy else "normal")
-        self.progress.config(value=0)
+        self.save_progress.set(0.0)
+        self.library.show_busy(busy)
         if busy:
             self.cancel_btn.pack(side="right")
             self.progress.pack(side="right", padx=6)

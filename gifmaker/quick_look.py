@@ -23,6 +23,7 @@ from .screen_recorder import cursor_monitor
 
 MAX_FPS = 30
 MIN_PREVIEW = (240, 180)  # the preview area is never smaller than this
+MAX_SHARE = 0.66  # of the monitor's width and height: the biggest the preview gets
 
 
 def _human_size(n):
@@ -48,7 +49,8 @@ class QuickLook(tk.Toplevel):
         self.info = None
         self.token = 0  # bumped on each file: stale frame grabs are dropped
         self.photo = None
-        self.anchor = (0, 0)  # where the mouse was
+        self.menu_at = (0, 0)  # where the menu's corner is on the screen: it never moves
+        self.on_left = True  # which side of the menu the preview is on
         self.screen = (0, 0, 0, 0)  # the monitor it was opened on: x, y, width, height
         self.renaming = None
         self.shown_at = 0.0
@@ -75,12 +77,12 @@ class QuickLook(tk.Toplevel):
         self.border.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(self.border, bg="#111", highlightthickness=0,
                                 width=MIN_PREVIEW[0], height=MIN_PREVIEW[1])
-        self.canvas.pack(side="left", fill="both")
+        self.canvas.pack(side="left", anchor="n")
         self.canvas_img = self.canvas.create_image(0, 0, anchor="center")
         self.canvas_text = self.canvas.create_text(0, 0, fill="#888", anchor="center")
         self.canvas.bind("<Double-Button-1>", lambda e: self.open_in_main())
         self.menu = tk.Frame(self.border, bd=0)
-        self.menu.pack(side="left", fill="y")
+        self.menu.pack(side="left", anchor="n")
 
     def _colors(self):
         c = theme.colors
@@ -96,13 +98,17 @@ class QuickLook(tk.Toplevel):
         self.items = []
         head = tk.Frame(self.menu, bg=bg, padx=12, pady=8)
         head.pack(fill="x")
+        # As wide as the details get, so the menu doesn't change when they're filled in.
+        wide = self.menu_font.measure("1023.9 MB   7680 × 4320   10:00:00")
+        tk.Frame(head, bg=bg, width=wide).pack()
+        wrap = max(260, wide)
         self.name_label = tk.Label(head, bg=bg, fg=fg, font=self.bold_font, anchor="w",
-                                   justify="left", wraplength=260)
+                                   justify="left", wraplength=wrap)
         self.name_label.pack(fill="x")
         self.rename_holder = tk.Frame(head, bg=bg)
         self.rename_holder.pack(fill="x")
         self.details = tk.Label(head, bg=bg, fg=muted, font=self.menu_font, anchor="w",
-                                justify="left", wraplength=260)
+                                justify="left", wraplength=wrap)
         self.details.pack(fill="x")
         self._separator()
         self._item("Open", "Enter", self.open_in_main, bold=True)
@@ -167,7 +173,7 @@ class QuickLook(tk.Toplevel):
 
     # ----------------------------------------------------------- showing
     def show(self, path, x, y):
-        """Pop up for path with its corner at the mouse (x, y on the screen)."""
+        """Pop up for path with the menu's corner at the mouse (x, y on the screen)."""
         self._cancel_rename()
         self.player.stop()
         self.token += 1
@@ -175,15 +181,15 @@ class QuickLook(tk.Toplevel):
         self.path = path
         self.info = None
         self.photo = None
-        self.anchor = (x, y)
         self.screen = cursor_monitor(self.app.root)
         self._fill_menu()
         self._update_labels()
+        self._place_menu(x, y)
         self._size_preview(*MIN_PREVIEW)
         self.canvas.itemconfig(self.canvas_img, image="")
         self.canvas.itemconfig(self.canvas_text, text="Loading...")
+        self._place()  # before it shows, so it doesn't flash where it was last time
         self.deiconify()
-        self._place()
         self.lift()
         self.focus_force()
         try:
@@ -201,33 +207,49 @@ class QuickLook(tk.Toplevel):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _max_preview(self):
-        """The biggest the picture can be: the monitor less the menu beside it."""
-        _, _, sw, sh = self.screen
+    def _place_menu(self, x, y):
+        """Put the menu's corner at the mouse, flipped left or up where it would go off the
+        screen, and the preview on the side of it with more room."""
         self.update_idletasks()
-        margin = 40  # breathing room and the border
-        return (max(MIN_PREVIEW[0], sw - self.menu.winfo_reqwidth() - margin),
-                max(MIN_PREVIEW[1], sh - margin))
+        w, h = self.menu.winfo_reqwidth() + 1, self.menu.winfo_reqheight() + 1  # (+ border)
+        left, top, sw, sh = self.screen
+        if x + w > left + sw:
+            x -= w
+        if y + h > top + sh:
+            y -= h
+        x = max(left + 1, min(x, left + sw - w))
+        y = max(top + 1, min(y, top + sh - h))
+        self.menu_at = (x, y)
+        self.on_left = x - left >= left + sw - (x + w)
+        self.canvas.pack_configure(side="left" if self.on_left else "right")
+
+    def _max_preview(self):
+        """The biggest the picture can be: what fits beside the menu, and never so big that
+        it covers the screen."""
+        left, _, sw, sh = self.screen
+        x = self.menu_at[0]
+        room = x - left if self.on_left else left + sw - (x + self.menu.winfo_reqwidth())
+        margin = 20  # breathing room and the border
+        return (max(MIN_PREVIEW[0], min(room - margin, int(sw * MAX_SHARE))),
+                max(MIN_PREVIEW[1], min(sh - margin, int(sh * MAX_SHARE))))
 
     def _size_preview(self, w, h):
+        h = max(h, self.menu.winfo_reqheight())  # beside the whole menu
         self.canvas.config(width=w, height=h)
         self.canvas.coords(self.canvas_img, w // 2, h // 2)
         self.canvas.coords(self.canvas_text, w // 2, h // 2)
         self.canvas.itemconfig(self.canvas_text, width=max(100, w - 20))
 
     def _place(self):
-        """Put it at the mouse, flipped left or up where it would go off the screen."""
-        self.update_idletasks()
-        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
-        left, top, sw, sh = self.screen
-        x, y = self.anchor
-        if x + w > left + sw:
-            x = x - w
-        if y + h > top + sh:
-            y = top + sh - h
-        x = min(max(x, left), left + max(0, sw - w))
-        y = min(max(y, top), top + max(0, sh - h))
-        self.geometry(f"+{x}+{y}")
+        """Grow around the menu, which stays where it is: the preview goes beside it, level
+        with its top, or higher up where it would go off the bottom of the screen."""
+        x, y = self.menu_at
+        _, top, _, sh = self.screen
+        w, h = self.canvas.winfo_reqwidth(), self.canvas.winfo_reqheight()
+        up = max(0, min(y + h + 1 - (top + sh), y - top - 1))
+        self.menu.pack_configure(pady=(up, 0))
+        self.geometry(f"+{x - 1 - (w if self.on_left else 0)}+{y - 1 - up}")
+        self.update_idletasks()  # all at once, or the menu jumps for a moment
 
     def _probed(self, token, info):
         if token != self.token or not self.winfo_exists():

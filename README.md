@@ -6,6 +6,7 @@ A small Windows desktop app for turning a section of a video into a GIF.
 them by **Unseen / Seen / Unmarked** and **Videos / Pictures**, search by name, and sort by
 name, date or size. Click a file to see it (videos play silently) with its actions beside
 it; double-click or Enter opens it in the editor, and **‹ Library** (or Esc) comes back.
+The open file stays as you left it (clip, sections and all): open it again to carry on.
 Arrow keys move through the files, **S** / **U** mark them seen or unseen (in the Unseen
 list, marking one moves on to the next), a sort key moves the file to its folder (Ctrl+Z
 puts it back), F2 renames and Del deletes. On the left: **Recent folders** (or drag a folder

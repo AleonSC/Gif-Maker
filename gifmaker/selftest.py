@@ -180,9 +180,29 @@ def run(report_path):
         try:
             theme.apply(root, True)
             dark = ttk.Style(root).theme_use()
+            for name in ("TButton", "Toolbutton", "TCheckbutton", "TMenubutton"):
+                # near-white text must not end up on clam's near-white hover colour
+                hover = ttk.Style(root).lookup(name, "background", ["active"])
+                assert max(root.winfo_rgb(hover)) < 0x8000, f"{name} hover is {hover}"
             theme.apply(root, False)
             return (f"dark uses {dark}, light uses {ttk.Style(root).theme_use()}; "
                     f"Windows prefers dark: {theme.system_prefers_dark()}")
+        finally:
+            root.destroy()
+
+    def hover_hints():
+        # A long hint by the bottom right corner wraps, and stays on the screen.
+        import tkinter as tk
+        from .tooltip import hint_window
+        root = tk.Tk()
+        try:
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+            tip = hint_window(root, "A long hint about something. " * 15,
+                              (sw - 30, sh - 30, 20, 20))
+            root.update()
+            x, y, w, h = tip.winfo_rootx(), tip.winfo_rooty(), tip.winfo_width(), tip.winfo_height()
+            assert x >= 0 and y >= 0 and x + w <= sw and y + h <= sh, (x, y, w, h, sw, sh)
+            return f"{w}x{h} at {x},{y} of {sw}x{sh}"
         finally:
             root.destroy()
 
@@ -352,6 +372,7 @@ def run(report_path):
     check("sound", sound)
     check("drag and drop", drag_and_drop)
     check("dark mode", dark_mode)
+    check("hover hints", hover_hints)
     check("download from a link", link_download)
     check("screen recording", screen_recording)
     with open(report_path, "w", encoding="utf-8") as f:
