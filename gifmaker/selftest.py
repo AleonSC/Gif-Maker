@@ -190,6 +190,35 @@ def run(report_path):
         finally:
             root.destroy()
 
+    def accent_button():
+        # The main button is in the accent colour on the screen itself, in both schemes
+        # (the native Windows theme ignores the colours of its own buttons).
+        import tkinter as tk
+        from tkinter import ttk
+        from . import theme
+        from .screen_recorder import grab_screen_ppm
+        seen = []
+        for dark in (True, False):
+            root = tk.Tk()
+            try:
+                theme.apply(root, dark)
+                button = ttk.Button(root, text="Make GIF...", style="Accent.TButton")
+                button.pack(padx=40, pady=40)
+                root.geometry("+60+60")
+                root.attributes("-topmost", True)
+                root.after(700, root.quit)
+                root.mainloop()
+                area = (button.winfo_rootx() + 4, button.winfo_rooty() + 4, 2, 2)
+                ppm = grab_screen_ppm(ff.find_ffmpeg(), area)
+                assert ppm, "couldn't look at the screen"
+                want = [c >> 8 for c in root.winfo_rgb(theme.colors["select"])]
+                got = list(ppm[-3:])
+                assert max(abs(a - b) for a, b in zip(want, got)) < 24, (dark, want, got)
+                seen.append(f"{'dark' if dark else 'light'} #{bytes(got).hex()}")
+            finally:
+                root.destroy()
+        return ", ".join(seen)
+
     def hover_hints():
         # A long hint by the bottom right corner wraps, and stays on the screen.
         import tkinter as tk
@@ -372,6 +401,7 @@ def run(report_path):
     check("sound", sound)
     check("drag and drop", drag_and_drop)
     check("dark mode", dark_mode)
+    check("accent button", accent_button)
     check("hover hints", hover_hints)
     check("download from a link", link_download)
     check("screen recording", screen_recording)

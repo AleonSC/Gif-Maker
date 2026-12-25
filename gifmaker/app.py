@@ -55,12 +55,15 @@ except ImportError:
     TkinterDnD = None
 
 PREVIEW_W, PREVIEW_H = 720, 405  # starting size of the video area
+START_VIEW_H = 480  # as tall as the video area starts out, if the screen has room
 MIN_VIEW_H = 180  # the window can be shrunk until the video area is this tall
 VIEW_RESIZE_MS = 150  # re-render at the new size once resizing pauses this long
 MAX_GIF_SECONDS = 30
 MAX_PLAYBACK_FPS = 30
 PLAY_SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
 MAX_BOOST = 400  # percent
+LOUDEST = 150  # the volume slider's end: up to 100 is the volume, and past it the boost
+EDIT_TABS = ("Sections", "Markers", "Captions")
 MAX_THUMBNAILS = 300  # cached keyframes for instant scrubbing (~65 MB at most)
 SLIDE_SECONDS = (2, 3, 5, 10, 20, 30, 60)  # slideshow intervals offered
 LISTING_MAX_AGE = 5  # seconds a folder listing is trusted for (see _folder_videos)
@@ -184,8 +187,7 @@ class GifMakerApp:
         self.dark_mode = tk.BooleanVar(value=theme.dark)
         self.sound = tk.BooleanVar(value=True)
         self.play_speed = tk.StringVar(value="1\u00D7")
-        self.volume = tk.DoubleVar(value=100)
-        self.boost = tk.DoubleVar(value=100)  # percent; not saved, so it never starts loud
+        self.loudness = tk.DoubleVar(value=100)  # 0..LOUDEST; not saved, so it never starts loud
         self.status = tk.StringVar()  # results and problems; empty otherwise
         self.view = "editor"  # or "library": which of the two screens is showing
         self.actions = FileActions(self)  # delete, move, rename... for any file
@@ -565,13 +567,14 @@ class GifMakerApp:
         Tooltip(self.files_btn, "Show the videos in this folder as thumbnails beside the "
                                 "player  (F3)")
         ttk.Separator(top, orient="vertical").pack(side="right", fill="y", padx=10, pady=3)
+        more = ttk.Menubutton(top, text="More", width=6)
+        more.config(menu=self._file_menu(more))
+        more.pack(side="right", padx=(4, 0))
+        Tooltip(more, "Rename or delete the file, or copy its path")
         for text, command, tip in reversed((
                 ("Open...", self.open_video, "Open a video  (Ctrl+O, or drag one onto the window)"),
                 ("Show in folder", self.reveal_current,
-                 "Open its folder in Explorer with it selected  (Ctrl+E)"),
-                ("Delete...", self.delete_file,
-                 "Delete this video and open the next one in the folder  (Delete key)"),
-                ("Close", self.close_file, "Close the file and go back to the library"))):
+                 "Open its folder in Explorer with it selected  (Ctrl+E)"))):
             button = ttk.Button(top, text=text, command=command)
             button.pack(side="right", padx=(4, 0))
             Tooltip(button, tip)
@@ -689,43 +692,47 @@ class GifMakerApp:
         self.sound_check = toolbar.add(g, ttk.Checkbutton(g, text="On", variable=self.sound,
                                                           command=self._sound_toggled))
         Tooltip(self.sound_check, "Play the sound")
-        vol = toolbar.add(g, ttk.Scale(g, from_=0, to=100, variable=self.volume, length=70,
+        vol = toolbar.add(g, ttk.Scale(g, from_=0, to=LOUDEST, variable=self.loudness, length=105,
                                        command=lambda v: self._volume_changed()), gap=6)
-        Tooltip(vol, "Volume")
-        boost = toolbar.add(g, ttk.Scale(g, from_=100, to=MAX_BOOST, variable=self.boost,
-                                         length=50, command=lambda v: self._volume_changed()),
-                            gap=6)
-        Tooltip(boost, f"Boost: make quiet videos louder, up to {MAX_BOOST}%. "
-                       "Loud parts may distort when boosted a lot.")
-        self.boost_label = toolbar.add(g, ttk.Label(g, text="100%", width=5))
-        Tooltip(self.boost_label, "Volume boost")
+        Tooltip(vol, f"Volume. Past 100% it makes quiet videos louder, up to {MAX_BOOST}% "
+                     "(loud parts may distort).")
+        self.volume_label = toolbar.add(g, ttk.Label(g, text="100%", width=5))
         g = toolbar.group(bar, "SAVE", side="right")
+        g.master.pack_configure(padx=(14, 0))  # clear of the sound in a narrow window
         self.snap_btn = toolbar.add(g, ttk.Button(g, text="Snapshot...", width=11,
                                                   command=self.save_snapshot))
-        Tooltip(self.snap_btn, lambda: "Rotate, flip or crop the picture and save a copy"
-                if self.is_image else "Save the frame you're looking at as a picture")
+        Tooltip(self.snap_btn, "Save the frame you're looking at as a picture")
         self.video_btn = toolbar.add(g, ttk.Button(g, text="Save video...",
                                                    command=self.save_clip_video))
         Tooltip(self.video_btn, "Save the sections (or just the clip) as a new video")
-        self.make_btn = toolbar.add(g, ttk.Button(g, text="Make GIF...",
+        self.make_btn = toolbar.add(g, ttk.Button(g, text="Make GIF...", style="Accent.TButton",
                                                   command=self.make_gif))
+        self.make_btn.pack_configure(fill="y")  # as tall as the others, which the theme draws
         Tooltip(self.make_btn, "Make a GIF, WebP or animated PNG of the clip (or of each "
                                "section), with a live preview of the options")
         for box in bar.winfo_children():  # group headings like the library's sidebar
             if isinstance(box, ttk.Frame):
                 box.winfo_children()[0].config(style="Section.TLabel")
 
-        # The clip and the sections.
+        # The clip; and under it the sections, markers and captions, which share a row:
+        # tabs with how many there are, and the chosen one's controls beside them.
         edit = self.edit_frame = ttk.Frame(main)
-        edit.columnconfigure(1, weight=1)
-        rows = []
-        for r, heading in enumerate(("CLIP", "SECTIONS", "MARKERS", "CAPTIONS")):
-            ttk.Label(edit, text=heading, style="Section.TLabel", width=10).grid(
-                row=r, column=0, sticky="w", padx=(0, 12), pady=3)
-            row = ttk.Frame(edit)
-            row.grid(row=r, column=1, sticky="ew", pady=3)
-            rows.append(row)
-        clip, sec, marks, caps = rows
+        clip = ttk.Frame(edit)
+        clip.pack(fill="x", pady=3)
+        ttk.Label(clip, text="CLIP", style="Section.TLabel").pack(side="left", padx=(0, 12))
+        tabs = self.tab_row = ttk.Frame(edit)
+        tabs.pack(fill="x", pady=3)
+        tabs.columnconfigure(len(EDIT_TABS), weight=1)
+        self.edit_tab = tk.StringVar()
+        self.tab_buttons, self.tab_controls = {}, {}
+        for i, name in enumerate(EDIT_TABS):
+            button = ttk.Radiobutton(tabs, text=name, value=name, variable=self.edit_tab,
+                                     style="Toolbutton", width=13,
+                                     command=lambda n=name: self._show_tab(n, remember=True))
+            button.grid(row=0, column=i, padx=(0, 2))
+            self.tab_buttons[name] = button
+            self.tab_controls[name] = ttk.Frame(tabs)
+        sec, marks, caps = self.tab_controls.values()
 
         for text, var, tip, go, key in (
                 ("Start", self.start_text, "green marker; or press [ at the playhead",
@@ -745,22 +752,25 @@ class GifMakerApp:
         for var in (self.start_text, self.end_text):
             var.trace_add("write", lambda *_: self._range_changed())
 
-        self.remove_section_btn = ttk.Button(sec, text="Remove", command=self.remove_section,
-                                             state="disabled")
+        # (Each tab's tools show once there's something to use them on.)
+        self.section_tools = ttk.Frame(sec)
+        self.remove_section_btn = ttk.Button(self.section_tools, text="Remove",
+                                             command=self.remove_section, state="disabled")
         self.remove_section_btn.pack(side="left")
         Tooltip(self.remove_section_btn, "Remove the section you're editing")
-        self.clear_sections_btn = ttk.Button(sec, text="Clear all...",
+        self.clear_sections_btn = ttk.Button(self.section_tools, text="Clear all...",
                                              command=self.ask_clear_sections)
-        self.clear_sections_btn.pack(side="left", padx=(4, 10))
+        self.clear_sections_btn.pack(side="left", padx=(4, 0))
         self.section_label = ttk.Label(sec, style="Muted.TLabel", width=1)
         self.section_label.pack(side="left", fill="x", expand=True)
 
         button = ttk.Button(marks, text="+ Marker", command=self.add_marker)
-        button.pack(side="left")
+        button.pack(side="left", padx=(0, 10))
         Tooltip(button, "Put a marker with a note at the playhead  (M). It's kept with the "
                         "video, so it's there whenever you open it again.")
-        button = ttk.Button(marks, text="List...", command=self.show_markers)
-        button.pack(side="left", padx=(4, 10))
+        self.marker_tools = ttk.Frame(marks)
+        button = ttk.Button(self.marker_tools, text="List...", command=self.show_markers)
+        button.pack(side="left")
         Tooltip(button, "All this video's markers: click one to jump to it, or change or "
                         "delete it  (Shift+M)")
         self.markers_label = ttk.Label(marks, style="Muted.TLabel", width=1)
@@ -768,26 +778,27 @@ class GifMakerApp:
 
         self.caption_btn = ttk.Button(caps, text="Make captions", width=16,
                                       command=self.caption_button)
-        self.caption_btn.pack(side="left")
+        self.caption_btn.pack(side="left", padx=(0, 10))
         Tooltip(self.caption_btn, lambda: self._caption_tip())
-        b = ttk.Button(caps, text="List...", command=self.show_captions_list)
-        b.pack(side="left", padx=(4, 0))
+        tools = self.caption_tools = ttk.Frame(caps)
+        b = ttk.Button(tools, text="List...", command=self.show_captions_list)
+        b.pack(side="left")
         Tooltip(b, "All the captions: search them, click one to jump to it, fix their words")
-        b = ttk.Button(caps, text="Export .srt...", command=self.export_srt)
+        b = ttk.Button(tools, text="Export .srt...", command=self.export_srt)
         b.pack(side="left", padx=(4, 0))
         Tooltip(b, "Save the captions as a subtitle file (.srt) that other players can show")
-        b = ttk.Checkbutton(caps, text="Show", variable=self.show_captions,
+        b = ttk.Checkbutton(tools, text="Show", variable=self.show_captions,
                             command=lambda: self._show_caption(self.position.get()))
         b.pack(side="left", padx=(10, 0))
         Tooltip(b, "Show the captions over the video as it plays")
-        b = ttk.Checkbutton(caps, text="Burn into saves", variable=self.burn_captions)
-        b.pack(side="left", padx=(4, 10))
+        b = ttk.Checkbutton(tools, text="Burn into saves", variable=self.burn_captions)
+        b.pack(side="left", padx=(4, 0))
         Tooltip(b, "Draw the captions into the picture of the GIFs and videos you save "
                    "(Make GIF, Save video, and Timeline edit)")
         self.captions_label = ttk.Label(caps, style="Muted.TLabel", width=1)
         self.captions_label.pack(side="left", fill="x", expand=True)
 
-        # Turning and cropping a picture (shown in place of the clip rows).
+        # Turning, cropping and saving a picture (shown in place of the play bar and clip rows).
         pic = self.pic_bar = ttk.Frame(main)
         ttk.Label(pic, text="PICTURE", style="Section.TLabel", width=10).pack(
             side="left", padx=(0, 12))
@@ -824,6 +835,9 @@ class GifMakerApp:
             "Save the turned / cropped picture over the file  (Ctrl+S). "
             + ("The original goes to the Recycle Bin." if sys.platform == "win32"
                else "The original is replaced.")))
+        self.copy_btn = ttk.Button(pic, text="Save copy...", command=self.save_snapshot)
+        self.copy_btn.pack(side="right", padx=(0, 4))
+        Tooltip(self.copy_btn, "Rotate, flip or crop the picture and save a copy")
         self.pic_label = ttk.Label(pic, style="Muted.TLabel", width=1)
         self.pic_label.pack(side="left", fill="x", expand=True, padx=(10, 10))
 
@@ -856,7 +870,7 @@ class GifMakerApp:
         self._bind_editor("<space>", lambda e: self._key_set(e, self.toggle_play))
         # A clicked button keeps the focus, and Space would press it again: in the
         # editor's own window Space plays or pauses instead.
-        for cls in ("TButton", "TCheckbutton"):
+        for cls in ("TButton", "TCheckbutton", "TRadiobutton"):
             self.root.bind_class(cls, "<space>", self._space_on_button)
         self._bind_editor("<Left>", lambda e: self._key_file(e, -1))
         self._bind_editor("<Right>", lambda e: self._key_file(e, 1))
@@ -892,12 +906,39 @@ class GifMakerApp:
         # The library: the home screen, shown instead of all the above.
         self.library = LibraryView(self.root, self)
         self._update_nav()
+        self.root.update_idletasks()
+        tab = theme.load_setting("edit_tab", EDIT_TABS[0])
+        self._show_tab(tab if tab in EDIT_TABS else EDIT_TABS[0])
         # Let the window be shrunk until the video is small, but no narrower than
         # the play bar (and keep its size from now on, whatever the labels say).
         self.root.update_idletasks()
-        req_h = main.winfo_reqheight() - PREVIEW_H + MIN_VIEW_H
-        self.root.minsize(bar.winfo_reqwidth() + 20, req_h)
-        self.root.geometry(f"{self.root.winfo_reqwidth()}x{self.root.winfo_reqheight()}")
+        others = main.winfo_reqheight() - PREVIEW_H  # everything but the video
+        self.root.minsize(bar.winfo_reqwidth() + 24, others + MIN_VIEW_H)
+        height = min(others + START_VIEW_H, self.root.winfo_screenheight() - 100)
+        self.root.geometry(f"{self.root.winfo_reqwidth()}x{max(height, others + MIN_VIEW_H)}")
+
+    def _show_tab(self, name, remember=False):
+        """Show the sections', markers' or captions' controls (remember: next time too)."""
+        self.edit_tab.set(name)
+        for other, controls in self.tab_controls.items():
+            if other != name:
+                controls.grid_forget()
+        self.tab_controls[name].grid(row=0, column=len(EDIT_TABS), sticky="ew", padx=(12, 0))
+        # As tall as a button, also when the tab has none: the video keeps its size.
+        self.tab_row.rowconfigure(0, minsize=self.caption_btn.winfo_reqheight())
+        if remember:
+            theme.save_setting("edit_tab", name)
+
+    def _count_tab(self, name, count):
+        self.tab_buttons[name].config(text=f"{name} {count}" if count else name)
+
+    @staticmethod
+    def _show_tools(tools, label, show):
+        """Show (or hide) a tab's tools, before its label."""
+        if show:
+            tools.pack(side="left", padx=(0, 10), before=label)
+        else:
+            tools.pack_forget()
 
     def _space_on_button(self, event):
         if self.view == "editor" and event.widget.winfo_toplevel() is self.root:
@@ -1200,7 +1241,7 @@ class GifMakerApp:
 
     # --------------------------------------------------------- slideshow
     def _slideshow_menu(self, parent):
-        menu = tk.Menu(parent, tearoff=False)
+        menu = self.slide_menu = self._menu(parent)
         menu.add_command(label="Start slideshow", accelerator="F5", command=self.toggle_slideshow)
         menu.add_separator()
         for seconds in SLIDE_SECONDS:
@@ -1211,16 +1252,37 @@ class GifMakerApp:
         menu.add_checkbutton(label="Play videos to the end", variable=self.slide_videos)
         menu.add_checkbutton(label="Shuffle", variable=self.slide_shuffle)
         menu.add_checkbutton(label="Start over at the end", variable=self.slide_loop)
-        self.slide_menu = menu
-        theme.on_change(self._color_menu)
-        self._color_menu()
         return menu
 
-    def _color_menu(self):
-        c = theme.colors
-        self.slide_menu.config(bg=c.get("field", "#ffffff"), fg=c["fg"],
-                               activebackground=c["select"], activeforeground=c["select_fg"],
-                               selectcolor=c["fg"])
+    def _menu(self, parent, **options):
+        """A drop-down menu in the theme's colours."""
+        menu = tk.Menu(parent, tearoff=False, **options)
+
+        def color():
+            c = theme.colors
+            menu.config(bg=c.get("field", "#ffffff"), fg=c["fg"], activebackground=c["select"],
+                        activeforeground=c["select_fg"], selectcolor=c["fg"],
+                        disabledforeground=c["muted"])
+
+        theme.on_change(color)
+        color()
+        return menu
+
+    def _file_menu(self, parent):
+        """The More menu: what else can be done with the open file."""
+        def opening():
+            for i in (0, 1, 3):
+                menu.entryconfig(i, state="normal" if self.video_path else "disabled")
+
+        menu = self._menu(parent, postcommand=opening)
+        # (Renaming starts once the menu has gone, and given the focus back.)
+        menu.add_command(label="Rename", accelerator="F2",
+                         command=lambda: self.root.after(50, self.start_rename))
+        menu.add_command(label="Copy path",
+                         command=lambda: self.actions.copy_path(self.video_path))
+        menu.add_separator()
+        menu.add_command(label="Delete...", accelerator="Del", command=self.delete_file)
+        return menu
 
     def toggle_slideshow(self):
         if self.slideshow:
@@ -1471,7 +1533,7 @@ class GifMakerApp:
         for widget, packing in self._rows:
             if self.fullscreen and widget in self._windowed_only:
                 continue
-            if self.is_image and widget in (self.scrub_bar, self.edit_frame):
+            if self.is_image and widget in (self.scrub_bar, self.play_bar, self.edit_frame):
                 continue
             if not self.is_image and widget is self.pic_bar:
                 continue
@@ -1482,20 +1544,9 @@ class GifMakerApp:
         shown = self.scrub_bar.winfo_manager() == "pack"
         if shown == self.is_image:
             self._repack()
-        def controls(widget):
-            for child in widget.winfo_children():
-                if isinstance(child, ttk.Frame):
-                    yield from controls(child)
-                elif isinstance(child, ttk.Widget) and not isinstance(
-                        child, (ttk.Label, ttk.Separator)) and child is not self.snap_btn:
-                    yield child
-
-        for child in controls(self.play_bar):
-            child.state(["disabled"] if self.is_image else ["!disabled"])
         if not self.is_image:
             self.sound_check.state(["!disabled"] if self.has_audio or not self.video_path
                                    else ["disabled"])
-        self.snap_btn.config(text="Save copy..." if self.is_image else "Snapshot...")
         self._update_picture_bar()
 
     def _on_view_resize(self, event):
@@ -1523,12 +1574,16 @@ class GifMakerApp:
 
     def gain_settings(self):
         """(volume 0..1, boost 1..4) for every player in the app."""
-        return self.volume.get() / 100, self.boost.get() / 100
+        level = self.loudness.get()
+        past = max(0.0, level - 100) / (LOUDEST - 100)
+        return min(level, 100) / 100, 1 + past * (MAX_BOOST / 100 - 1)
 
     def _volume_changed(self):
-        """Apply the Vol and Boost sliders straight away to everything playing."""
+        """Apply the volume slider straight away to everything playing."""
+        if 96 <= self.loudness.get() <= 104:  # it catches at 100%, where the boost starts
+            self.loudness.set(100)
         volume, boost = self.gain_settings()
-        self.boost_label.config(text=f"{boost * 100:.0f}%")
+        self.volume_label.config(text=f"{(boost if boost > 1 else volume) * 100:.0f}%")
         players = [self.player]
         if self.grid_window is not None:
             players += [tile.player for tile in self.grid_window.tiles]
@@ -1694,16 +1749,6 @@ class GifMakerApp:
         if not self.zoom:
             return ff.fit_size(*self._shown_size(), self.view_w, self.view_h, upscale=True)
         return self._region()[1]
-
-    def close_file(self):
-        """The Close button: stop any slideshow, close the file, back to the library."""
-        self.stop_slideshow()
-        folder = os.path.dirname(os.path.abspath(self.video_path)) if self.video_path else None
-        if self.busy:
-            self.clear_video()  # (says to wait)
-            return
-        self.clear_video()
-        self.show_library(folder)
 
     def clear_video(self):
         """Close the current video and put the window back as it was at startup."""
@@ -2510,6 +2555,7 @@ class GifMakerApp:
             return
         t = self.position.get()
         if ask_and_add(self.root, self.video_path, t, self._markers_changed):
+            self._show_tab("Markers")
             self.status.set(f"Marker added at {ff.format_time(t)}")
             if self.markers_window is not None:
                 self.markers_window.reload(t)
@@ -2543,6 +2589,8 @@ class GifMakerApp:
         flags = markers.get(path)
         self.timeline.set_flags(flags)
         n = len(flags)
+        self._count_tab("Markers", n)
+        self._show_tools(self.marker_tools, self.markers_label, n)
         self.markers_label.config(text=(
             f"{n} marker{'s' * (n != 1)}. Click a blue flag under the timeline to jump to it, "
             "or hover over it to read its note." if n else
@@ -2623,6 +2671,7 @@ class GifMakerApp:
         job = self.caption_job
         if job and path == self._caption_path() and not job.cancel_requested:
             self.captions_label.config(text=job.status)
+            self._count_tab("Captions", f"{(job.fraction or 0) * 100:.0f}%")
 
     def _captions_made(self, path, segments, lang, err, stamp=None):
         self.caption_job = None
@@ -2650,7 +2699,10 @@ class GifMakerApp:
         self.caption_shown = None
         self._show_caption(self.position.get())
         job = self.caption_job
+        self._count_tab("Captions", len(self.captions))
+        self._show_tools(self.caption_tools, self.captions_label, self.captions)
         if job and job.path == path:
+            self._caption_progress(path)
             self.caption_btn.config(text="■ Stop")
             self.captions_label.config(text=job.status)
         else:
@@ -2767,6 +2819,7 @@ class GifMakerApp:
         rng = self._valid_range()
         if rng:
             self.sections.append(rng)
+            self._show_tab("Sections")
             self._sections_changed()
 
     def remove_section(self):
@@ -2791,6 +2844,7 @@ class GifMakerApp:
         """Edit a section with the markers (index None: stop editing)."""
         self.section_sel = index
         if index is not None:
+            self._show_tab("Sections")
             start, end = self.sections[index]
             self._loading_section = True
             self.start_text.set(ff.format_time(start))
@@ -2806,7 +2860,8 @@ class GifMakerApp:
         editing = self.section_sel is not None
         self.section_btn.config(text="\u2713 Done" if editing else "+ Section")
         self.remove_section_btn.config(state="normal" if editing else "disabled")
-        self.clear_sections_btn.config(state="normal" if n else "disabled")
+        self._count_tab("Sections", n)
+        self._show_tools(self.section_tools, self.section_label, n)
         if not n:
             text = ("None. To keep several parts in one video, mark each and click + Section; "
                     "Save video cuts out the rest.")
@@ -3055,7 +3110,7 @@ class GifMakerApp:
     def _set_busy(self, busy):
         self.busy = busy
         self.cancel_requested = False
-        for button in (self.make_btn, self.video_btn, self.snap_btn):
+        for button in (self.make_btn, self.video_btn, self.snap_btn, self.copy_btn):
             button.config(state="disabled" if busy else "normal")
         self.save_progress.set(0.0)
         self.library.show_busy(busy)
