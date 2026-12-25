@@ -115,6 +115,7 @@ class GifMakerApp(LayoutMixin, KeysMixin, OpeningMixin, FolderMixin, FilingMixin
     def close(self):
         self._remember_files_width()
         self.browser.close()
+        self.library.close()
         if self.listener:
             self.listener.close()
         # Stop the sound before Tk and Python shut down, or PortAudio can crash on exit.

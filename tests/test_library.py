@@ -5,7 +5,7 @@ import shutil
 import tkinter as tk
 from unittest import mock
 
-from gifmaker import seen
+from gifmaker import seen, ui_thread
 
 from .ui import CTRL, FILES, PICTURES, SHIFT, VIDEOS, AppTest
 
@@ -81,3 +81,16 @@ class ClosingTest(AppTest):
         self.app.close()
         with self.assertRaises(tk.TclError):
             self.root.winfo_exists()
+
+
+class ClosingEarlyTest(AppTest):
+    def test_late_thumbnails_are_dropped(self):
+        late = []
+        with mock.patch.object(ui_thread, "call", late.append):
+            for name in FILES:
+                shutil.copy2(self.path(name), self.path(f"new {name}"))
+            self.app.files_changed()
+            self.until(lambda: late, "made one")
+            self.app.close()
+        for thumbnail_ready in late:
+            thumbnail_ready()  # (it would fail if it still tried to draw)
