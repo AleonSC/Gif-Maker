@@ -1,7 +1,7 @@
 """A timeline editor for joining several videos and pictures into one video.
 
 Clips sit one after another on a track at the bottom: drag one to move it, click it to
-trim it with the green and red markers above, and save the lot as one MP4. Dragging
+trim it with the green and red handles above, and save the lot as one MP4. Dragging
 along the strip at the top of the track skims through the whole edit, and letting go
 plays on from there, clip after clip.
 """
@@ -19,6 +19,7 @@ from . import picture_edit as pe
 from . import theme
 from . import toolbar
 from . import ui_thread
+from . import windows
 from .markers_window import MarkersWindow, ask_and_add
 from .player import Player
 from .timeline import Timeline
@@ -91,6 +92,7 @@ class SequenceEditor(tk.Toplevel):
         self.title("Timeline edit")
         self.geometry("1100x760")
         self.minsize(960, 560)
+        windows.remember(self, "timeline")
         theme.style_window(self)
         saved = theme.load_setting("seq_size", SIZES[0][0])
         self.size_name = tk.StringVar(value=saved if saved in dict(SIZES) else SIZES[0][0])
@@ -114,7 +116,7 @@ class SequenceEditor(tk.Toplevel):
         Tooltip(add, "Add videos or pictures to the end of the timeline (or drag them in "
                      "from Explorer)")
         current = toolbar.add(g, ttk.Button(g, text="Add open video", command=self.add_current))
-        Tooltip(current, "Add the video open in the main window, trimmed to its markers "
+        Tooltip(current, "Add the video open in the main window, trimmed to its clip "
                          "(or one clip per section, if it has sections)")
         g = toolbar.group(bar, "Chosen clip")
         self.left_btn = toolbar.add(g, ttk.Button(g, text="◀", width=3,
@@ -162,7 +164,7 @@ class SequenceEditor(tk.Toplevel):
             0, 0, fill="#888", justify="center",
             text="Add videos or pictures, or drag them in from Explorer.\n\n"
                  "They play one after another, in the order on the timeline below.\n"
-                 "Click a clip to trim it with the green and red markers; drag it to move it.")
+                 "Click a clip to trim it with the green and red handles; drag it to move it.")
         self.canvas.bind("<Configure>", self._canvas_resized)
         self.canvas.bind("<Button-1>", lambda e: self.toggle_play())
 
@@ -180,7 +182,7 @@ class SequenceEditor(tk.Toplevel):
         self.play_btn = ttk.Button(controls, text="▶ Play clip", width=12,
                                    command=self.toggle_play)
         self.play_btn.pack(side="left")
-        Tooltip(self.play_btn, "Play the chosen clip from its start marker  (Space)")
+        Tooltip(self.play_btn, "Play the chosen clip from its start  (Space)")
         self.all_btn = ttk.Button(controls, text="▶ Play all", width=12,
                                   command=self.toggle_play_all)
         self.all_btn.pack(side="left", padx=(4, 0))

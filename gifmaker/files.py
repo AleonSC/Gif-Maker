@@ -12,22 +12,37 @@ from . import markers  # noqa: F401  (likewise)
 from . import seen
 
 
-def where_it_goes():
-    """A sentence saying where a deleted file ends up, for messages."""
+def where_it_goes(count=1):
+    """A sentence saying where a deleted file (or count of them) ends up, for messages."""
     if sys.platform == "win32":
-        return "It goes to the Recycle Bin, so you can get it back from there."
-    return "It's deleted permanently."
+        return "It goes to the Recycle Bin, so you can get it back from there." \
+            if count == 1 else "They go to the Recycle Bin, so you can get them back from there."
+    return "It's deleted permanently." if count == 1 else "They're deleted permanently."
 
 
-def send_to_trash(path):
-    """Move path to the Recycle Bin on Windows; elsewhere, delete it.
+def note_moved(pairs):
+    """Each (src, dst): src is now at dst. Its marks, captions... go with it."""
+    seen.moved_all(pairs)
+    filestore.moved_all(pairs)
+
+
+def note_deleted(paths):
+    """These files were deleted: so are their marks, captions..."""
+    seen.forget_all(paths)
+    for path in paths:
+        filestore.forget(path)
+
+
+def send_to_trash(path, note=True):
+    """Move path to the Recycle Bin on Windows; elsewhere, delete it. With note=False, call
+    note_deleted() after: once for many files, as it saves all the marks each time.
 
     Raises OSError if it couldn't be done (e.g. the file is still in use).
     """
     if sys.platform != "win32":
         os.remove(path)
-        seen.forget(path)
-        filestore.forget(path)
+        if note:
+            note_deleted([path])
         return
     import ctypes
     from ctypes import wintypes
@@ -53,8 +68,8 @@ def send_to_trash(path):
     result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     if result != 0 or op.fAnyOperationsAborted or os.path.exists(path):
         raise OSError(f"Windows couldn't move it to the Recycle Bin (code {result}).")
-    seen.forget(path)
-    filestore.forget(path)
+    if note:
+        note_deleted([path])
 
 
 def find_by_stamp(folder, stamp):
@@ -82,10 +97,11 @@ def free_name(folder, name):
     return path
 
 
-def move_file(src, dst, tries=20, wait=0.15):
+def move_file(src, dst, tries=20, wait=0.15, note=True):
     """Move src to dst (which must not exist), even to another drive. Retries for a few
     seconds while the file is still open (Windows won't move an open file). Raises
-    OSError if it couldn't; then src is still where it was."""
+    OSError if it couldn't; then src is still where it was. With note=False, call
+    note_moved() after: once for many files, as it saves all the marks each time."""
     import shutil
     import time
 
@@ -94,8 +110,8 @@ def move_file(src, dst, tries=20, wait=0.15):
             if os.path.lexists(dst):
                 raise FileExistsError(f"{os.path.basename(dst)} is already there.")
             os.rename(src, dst)
-            seen.moved(src, dst)
-            filestore.moved(src, dst)
+            if note:
+                note_moved([(src, dst)])
             return
         except PermissionError:
             if attempt == tries - 1:
@@ -109,8 +125,8 @@ def move_file(src, dst, tries=20, wait=0.15):
     for attempt in range(tries):
         try:
             os.remove(src)
-            seen.moved(src, dst)
-            filestore.moved(src, dst)
+            if note:
+                note_moved([(src, dst)])
             return
         except OSError:
             if attempt == tries - 1:
@@ -227,6 +243,24 @@ def list_files(folder, extensions=None, stats=None):
     return sorted(names, key=natural_key)
 
 
+def list_folders(folder):
+    """The paths of the (non-hidden) folders directly in folder, in natural order."""
+    names = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.name.startswith(".") or not entry.is_dir() or \
+                            getattr(entry.stat(), "st_file_attributes", 0) & 0x6:
+                        continue  # (0x6: hidden or system)
+                except OSError:
+                    continue
+                names.append(entry.name)
+    except OSError:
+        pass
+    return [os.path.join(folder, name) for name in sorted(names, key=natural_key)]
+
+
 def clean_prefix(text):
     """A prefix that's safe in a Windows file name."""
     text = "".join(c for c in text if c not in INVALID_NAME_CHARS and ord(c) >= 32)
@@ -297,9 +331,7 @@ def rename_all(folder, plan, on_progress=None):
         detail = f" ({originals.get(name, name)})" if name else ""
         raise OSError(f"{e.strerror or e}{detail}. Nothing was renamed.") from e
     # seen / unseen marks go with the files
-    pairs = [(os.path.join(folder, old), os.path.join(folder, new)) for old, new in plan]
-    seen.moved_all(pairs)
-    filestore.moved_all(pairs)
+    note_moved([(os.path.join(folder, old), os.path.join(folder, new)) for old, new in plan])
     return plan
 
 

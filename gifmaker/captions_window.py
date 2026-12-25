@@ -10,6 +10,7 @@ from tkinter import messagebox, simpledialog, ttk
 from . import captions
 from . import ffmpeg_tools as ff
 from . import theme
+from . import windows
 from .tooltip import Tooltip
 
 
@@ -20,6 +21,7 @@ class CaptionsWindow(tk.Toplevel):
         self.title("Captions")
         self.geometry("640x520")
         self.minsize(480, 300)
+        windows.remember(self, "captions")
         theme.style_window(self)
         self.transient(master.winfo_toplevel())
         self.shown_path = None

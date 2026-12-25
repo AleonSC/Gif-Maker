@@ -1,8 +1,9 @@
 """The library: GifMaker's home screen. A folder's videos and pictures as a grid,
-with filters (seen / unseen / unmarked, videos / pictures), search and sorting.
+with filters (seen / unseen, videos / pictures), search and sorting, and the folders
+inside it to step into. Several files can be selected, and are then acted on together.
 
 On the left: recent folders, the sort-key folders (click one, or press its key, to
-move the selected file there) and the tools. On the right: the selected file playing
+move the selected files there) and the tools. On the right: the selected file playing
 silently, with its actions. Double-click (or Enter) opens a file in the editor.
 """
 
@@ -19,6 +20,7 @@ from . import theme
 from . import toolbar
 from . import ui_thread
 from .file_browser import FileBrowser
+from .folder_row import FolderRow, shorten
 from .player import Player
 from .tooltip import Tooltip
 
@@ -155,7 +157,9 @@ class LibraryView(ttk.Frame):
         self.folder = None
         self.listed = []  # every file in the folder (natural order)
         self.paths = []  # what's shown: filtered, searched and sorted
-        self.selected = None
+        self.selected = None  # the file shown on the right (with several, the last clicked)
+        self.count = 0  # how many are selected
+        self.just_seen = set()  # marked by a click: kept in the Unseen list for now
         self.stats = {}  # path -> os.stat_result, for sorting by date or size
         self.mark_filter = tk.StringVar(value="all")
         self.kind_filter = tk.StringVar(value="all")
@@ -173,6 +177,7 @@ class LibraryView(ttk.Frame):
         self.big_bold.configure(weight="bold", size=self.big_bold.cget("size") + 2)
         self._build()
         theme.on_change(self._recolor)
+        self.mark_filter.trace_add("write", lambda *_: self.just_seen.clear())
         for var in (self.mark_filter, self.kind_filter):
             var.trace_add("write", lambda *_: self.refilter())
         self.sort.trace_add("write", lambda *_: self._sort_changed())
@@ -182,19 +187,22 @@ class LibraryView(ttk.Frame):
     def _build(self):
         head = ttk.Frame(self, padding=(12, 8))
         head.pack(side="top", fill="x")
+        keys = ttk.Button(head, text="?", width=3, command=self.app.open_shortcuts)
+        keys.pack(side="right", padx=(4, 0))
+        Tooltip(keys, "Keyboard shortcuts  (?)")
+        settings = ttk.Button(head, text="Settings", command=self.app.open_settings)
+        settings.pack(side="right")
+        Tooltip(settings, "Dark mode, autoplay, slideshow, sort keys, recording, downloads "
+                          "and updates")
         ttk.Label(head, text="GifMaker", font=self.big_bold).pack(side="left")
-        self.crumb = ttk.Label(head, style="Muted.TLabel")
-        self.crumb.pack(side="left", padx=(16, 16))
+        self.crumbs = ttk.Frame(head)  # where the folder is: click a part to go there
+        self.crumbs.pack(side="left", padx=(16, 16))
         ttk.Label(head, text="Search").pack(side="left", padx=(0, 6))
         search = self.search_entry = ttk.Entry(head, textvariable=self.search, width=34)
         search.pack(side="left")
         Tooltip(search, "Find files in this folder by name")
         search.bind("<Escape>", lambda e: (self.search.set(""), self.browser.canvas.focus_set()))
         search.bind("<Return>", lambda e: self.browser.canvas.focus_set())
-        settings = ttk.Button(head, text="Settings", command=self.app.open_settings)
-        settings.pack(side="right")
-        Tooltip(settings, "Dark mode, autoplay, slideshow, sort keys, recording, downloads "
-                          "and updates")
         ttk.Separator(self, orient="horizontal").pack(side="top", fill="x")
 
         status = ttk.Frame(self, padding=(12, 4))
@@ -236,8 +244,7 @@ class LibraryView(ttk.Frame):
         bar.pack(fill="x", pady=(0, 8))
         g = bar.group()
         self.mark_buttons = {}
-        for value, text in (("all", "All"), ("unseen", "Unseen"), ("seen", "Seen"),
-                            ("unmarked", "Unmarked")):
+        for value, text in (("all", "All"), ("unseen", "Unseen"), ("seen", "Seen")):
             b = ttk.Radiobutton(g, text=text, value=value, variable=self.mark_filter,
                                 style="Toolbutton")
             b.pack(side="left", padx=(0, 2))
@@ -250,8 +257,8 @@ class LibraryView(ttk.Frame):
         auto = ttk.Checkbutton(bar.group(), text="Mark seen on click", variable=self.auto_seen,
                                style="Toolbutton")
         auto.pack(side="left")
-        Tooltip(auto, "While this is on, every file you click on (or arrow to) that has no "
-                      "mark yet is marked as seen. Files you marked unseen stay unseen.")
+        Tooltip(auto, "While this is on, every file you click on (or arrow to) is marked as "
+                      "seen. Files you marked as unseen yourself stay unseen.")
         g = bar.group()
         ttk.Label(g, text="Sort").pack(side="left", padx=(0, 4))
         ttk.Combobox(g, textvariable=self.sort, values=SORTS, state="readonly",
@@ -263,15 +270,18 @@ class LibraryView(ttk.Frame):
         Tooltip(size, "Thumbnail size (or Ctrl + mouse wheel over them)")
 
         self.browser = FileBrowser(main, self.app.ffmpeg, self._picked, None,
-                                   on_look=self.app._quick_look, on_activate=self.open_in_editor,
-                                   head=False, empty_text="No videos or pictures here")
+                                   on_look=self._look, on_activate=self.open_in_editor,
+                                   head=False, empty_text="No videos or pictures here",
+                                   several=True)
+        self.folder_row = FolderRow(main, self.step_into, self.app._menu)
         self.browser.pack(fill="both", expand=True)
         size.configure(variable=self.browser.size)
         c = self.browser.canvas
         c.bind("<Delete>", lambda e: self._act(self.app.actions.delete))
         c.bind("<F2>", lambda e: self._act(self.rename))
         c.bind("<Control-e>", lambda e: self._act(self.app.actions.reveal))
-        c.bind("<Control-z>", lambda e: self.undo_move() or "break")
+        c.bind("<Control-z>", lambda e: self.app.actions.undo_move() or "break")
+        c.bind("<BackSpace>", lambda e: self.go_up())
         c.bind("<Key>", self._key)
 
         self._build_panel()
@@ -322,7 +332,7 @@ class LibraryView(ttk.Frame):
         self.mark_btns = {}
         for state, label, key in ((seen.SEEN, "Seen", "S"), (seen.UNSEEN, "Unseen", "U")):
             b = tk.Button(marks, text=f"{label}  ({key})", relief="flat", bd=0, cursor="hand2",
-                          command=lambda s=state: self._toggle_mark(s))
+                          command=lambda s=state: self._mark(s))
             b.pack(side="left", fill="x", expand=True, padx=(0, 4) if state == seen.SEEN else 0,
                    ipady=5)
             self.mark_btns[state] = b
@@ -382,26 +392,17 @@ class LibraryView(ttk.Frame):
                       selected=_norm(folder) == current, tip=folder)
         self._row(s, "Open folder...", self.choose_folder, fg=self._colors()[2])
         self._heading(s, "Sort into")
-        keys = sort_keys._ordered(self.app.sort_keys)
+        keys = sort_keys.ordered(self.app.sort_keys)
         for key, folder in keys:
             name = os.path.basename(os.path.normpath(folder)) or folder
             self._row(s, name, lambda f=folder: self._act(lambda p: self.app.actions.move_to(p, f)),
                       badge=sort_keys.label(key),
-                      tip=f"Move the selected file to {folder}  (press {sort_keys.label(key)})")
+                      tip=f"Move what's selected to {folder}  (press {sort_keys.label(key)})")
         self._row(s, "+ Add sort key" if not keys else "Edit sort keys...",
                   self.app.open_sort_keys, fg=self._colors()[2])
         self._heading(s, "Tools")
-        for text, command, tip in (
-                ("Download link", self.app.open_link,
-                 "Download a video from YouTube or another site and open it  (Ctrl+L)"),
-                ("Record screen", self.app.open_recorder,
-                 "Record the screen (or part of it), with the computer's sound"),
-                ("Slideshow", self.slideshow, "Go through the folder's files by themselves"),
-                ("Grid player", self.app.open_grid, "Play several videos at once"),
-                ("Timeline edit", self.app.open_sequence,
-                 "Join parts of several videos and pictures into one video"),
-                ("Rename files", lambda: self.app.open_rename_tool(self.folder),
-                 "Rename everything in this folder with a numbered pattern")):
+        self._row(s, "Slideshow", self.slideshow, tip="Go through the folder's files by themselves")
+        for text, command, tip in self.app.tools():
             self._row(s, text, command, tip=tip)
 
     def _fill_actions(self):
@@ -410,31 +411,34 @@ class LibraryView(ttk.Frame):
         box.config(bg=bg, highlightthickness=1, highlightbackground=border)
         for child in box.winfo_children():
             child.destroy()
-        for key, folder in sort_keys._ordered(self.app.sort_keys):
+        for key, folder in sort_keys.ordered(self.app.sort_keys):
             name = os.path.basename(os.path.normpath(folder)) or folder
             self._row(box, f"Move to {name}",
                       lambda f=folder: self._act(lambda p: self.app.actions.move_to(p, f)),
                       badge=sort_keys.label(key))
+        several = self.count > 1
         for text, command, fg in (
                 ("Move to folder...", lambda p: self.app.actions.move_or_copy(p, False), None),
                 ("Copy to folder...", lambda p: self.app.actions.move_or_copy(p, True), None),
-                ("Rename...   (F2)", self.rename, None),
+                (None if several else "Rename...   (F2)", self.rename, None),
                 ("Show in folder   (Ctrl+E)", self.app.actions.reveal, None),
-                ("Copy path", self.app.actions.copy_path, None),
+                ("Copy paths" if several else "Copy path", self.app.actions.copy_path, None),
                 ("Delete   (Del)", self.app.actions.delete, theme.colors.get("error"))):
-            self._row(box, text, lambda c=command: self._act(c), fg=fg)
+            if text:
+                self._row(box, text, lambda c=command: self._act(c), fg=fg)
 
     def _paint_marks(self):
-        state = seen.get(self.selected) if self.selected else None
-        for s, b in self.mark_btns.items():
-            on = state == s
-            color = seen.COLORS[s]
+        # The one that's so is filled in (neither, if some of them are seen and some not).
+        are_seen = {seen.is_seen(p) for p in self.selection()}
+        green = seen.COLOR if theme.dark else seen.DARKER
+        for s, b, color, text in ((seen.SEEN, self.mark_btns[seen.SEEN], seen.COLOR, green),
+                                  (seen.UNSEEN, self.mark_btns[seen.UNSEEN], "#6b7280",
+                                   theme.colors["fg"])):
             b.config(highlightbackground=theme.colors.get("border", theme.colors["bg"]))
-            if on:
+            if are_seen == {s == seen.SEEN}:
                 b.config(bg=color, fg="#ffffff", activebackground=color, activeforeground="#ffffff")
             else:
-                bg = theme.colors.get("button", "#e1e1e1")
-                b.config(bg=bg, fg=color if theme.dark else seen.DARKER[s],
+                b.config(bg=theme.colors.get("button", "#e1e1e1"), fg=text,
                          activebackground=theme.colors.get("button_hover", "#d0d0d0"),
                          activeforeground=theme.colors["fg"])
             b.config(state="normal" if self.selected else "disabled")
@@ -478,17 +482,55 @@ class LibraryView(ttk.Frame):
         saved = theme.load_setting("library_folder", "")
         return saved if isinstance(saved, str) and os.path.isdir(saved) else default_folder()
 
-    def set_folder(self, folder, select=None):
+    def set_folder(self, folder, select=None, stepping=False):
+        """Show folder. stepping: into or out of the one shown, which leaves the recent
+        folders as they are."""
         folder = os.path.normpath(folder)
         if not self.folder or _norm(folder) != _norm(self.folder):
             self.search.set("")
+            self.just_seen.clear()
         self.folder = folder
-        self._remember(folder)
-        parent = os.path.basename(os.path.dirname(folder))
-        self.crumb.config(text=(f"{parent}  ›  " if parent else "")
-                          + (os.path.basename(folder) or folder))
+        if stepping:
+            theme.save_setting("library_folder", folder)
+        else:
+            self._remember(folder)
+        self._fill_crumbs()
         self._fill_sidebar()
         self.reload(select=select)
+
+    def step_into(self, folder):
+        if os.path.isdir(folder):
+            self.set_folder(folder, stepping=True)
+            self.browser.canvas.focus_set()
+        else:
+            self.app.status.set(f"That folder isn't there any more: {folder}")
+            self.reload()
+
+    def go_up(self):
+        """Backspace: the folder this one is in."""
+        parent = os.path.dirname(self.folder) if self.folder else None
+        if parent and parent != self.folder:
+            self.step_into(parent)
+        return "break"
+
+    def _fill_crumbs(self):
+        for child in self.crumbs.winfo_children():
+            child.destroy()
+        parts = [self.folder]
+        while len(parts) < 3 and os.path.dirname(parts[0]) != parts[0]:
+            parts.insert(0, os.path.dirname(parts[0]))
+        for i, folder in enumerate(parts):
+            here = i == len(parts) - 1
+            name = ttk.Label(self.crumbs, text=shorten(os.path.basename(folder) or folder),
+                             style="TLabel" if here else "Muted.TLabel")
+            name.pack(side="left")
+            Tooltip(name, folder)
+            if not here:
+                ttk.Label(self.crumbs, text="  ›  ", style="Muted.TLabel").pack(side="left")
+                name.config(cursor="hand2")
+                name.bind("<Enter>", lambda e, w=name: w.config(style="TLabel"), add="+")
+                name.bind("<Leave>", lambda e, w=name: w.config(style="Muted.TLabel"), add="+")
+                name.bind("<ButtonRelease-1>", lambda e, f=folder: self.step_into(f))
 
     def reload(self, select=None):
         """List the folder again (files were added, moved, renamed or deleted)."""
@@ -498,6 +540,12 @@ class LibraryView(ttk.Frame):
         self.app.listing = None
         self.listed = self.app._list_folder(self.folder) if os.path.isdir(self.folder) else []
         self.stats = {}
+        folders = files.list_folders(self.folder)
+        self.folder_row.show(folders)
+        if folders:
+            self.folder_row.pack(fill="x", pady=(0, 8), before=self.browser)
+        else:
+            self.folder_row.pack_forget()
         self.refilter(select=select or before)
 
     # ---------------------------------------------------------- filters
@@ -517,7 +565,7 @@ class LibraryView(ttk.Frame):
         old_index = self.paths.index(self.selected) if self.selected in self.paths else 0
         kind = self.kind_filter.get()
         text = self.search.get().strip().lower()
-        counts = {"all": 0, "seen": 0, "unseen": 0, "unmarked": 0}
+        counts = {"all": 0, "seen": 0, "unseen": 0}
         shown = []
         want = self.mark_filter.get()
         for path in self.listed:
@@ -526,10 +574,10 @@ class LibraryView(ttk.Frame):
                 continue
             if text and text not in os.path.basename(path).lower():
                 continue
-            state = seen.get(path, look_further=False) or "unmarked"
+            state = "seen" if seen.is_seen(path, look_further=False) else "unseen"
             counts["all"] += 1
             counts[state] += 1
-            if want in ("all", state):
+            if want in ("all", state) or path in self.just_seen:
                 shown.append(path)
         order = self.sort.get()
         if order != SORTS[0]:
@@ -553,7 +601,7 @@ class LibraryView(ttk.Frame):
             button.config(text=f"{label} {counts[value]}")
         total = len(self.listed)
         self.count_label.config(text=f"{len(shown)} of {total} files" if len(shown) != total
-                                else f"{total} files")
+                                else f"{total} file{'' if total == 1 else 's'}")
         if select in shown:
             pick = select
         elif shown:  # the one that took its place
@@ -567,26 +615,40 @@ class LibraryView(ttk.Frame):
         """A file was clicked (or arrowed to): select it, and mark it seen if asked to."""
         self.select(path)
         if self.auto_seen.get() and path and seen.get(path) is None:
+            self.just_seen.add(path)  # (it shouldn't go from the Unseen list on being clicked)
             self.app.actions.mark(path, seen.SEEN)
+
+    def selection(self):
+        """The files selected, in the order they're shown."""
+        chosen = self.browser.chosen
+        if len(chosen) > 1:
+            return [p for p in self.paths if p in chosen]
+        return [self.selected] if self.selected else []
 
     def select(self, path):
         self.browser.show(self.paths, path)
-        if path == self.selected and self.preview.path == path:
+        count = len(self.browser.chosen)
+        same_file = path == self.selected and self.preview.path == path
+        if same_file and count == self.count:
             self._paint_marks()
             return
-        self.selected = path
-        self.name_label.config(text=os.path.basename(path) if path else "No file selected")
-        self.details.config(text="")
+        self.selected, self.count = path, count
+        self.name_label.config(text=f"{count} files selected" if count > 1 else
+                               os.path.basename(path) if path else "No file selected")
         self.open_btn.config(state="normal" if path else "disabled", text=(
             "Back to editor  (Enter)" if self.app.is_open(path) else "Open in editor  (Enter)"))
         self._fill_actions()
         self._paint_marks()
+        if same_file:
+            self._show_details(self.preview.info)
+            return
+        self.details.config(text="")
         if self.app.view == "library":
             self.preview.show(path, self._show_details)
 
     def _show_details(self, info):
         path = self.selected
-        parts = []
+        parts = [f"Showing {os.path.basename(path)}"] if self.count > 1 else []
         if info:
             if info.width:
                 parts.append(f"{info.width} × {info.height}")
@@ -599,67 +661,52 @@ class LibraryView(ttk.Frame):
         self.details.config(text="  ·  ".join(parts))
 
     def _act(self, action):
-        """Do action(selected path), if a file is selected."""
-        if self.selected:
-            action(self.selected)
+        """Do action(the selected files), if there are any."""
+        paths = self.selection()
+        if paths:
+            action(paths)
         return "break"
 
-    def _toggle_mark(self, state):
-        path = self.selected
-        if path:
-            self.app.actions.mark(path, None if seen.get(path) == state else state)
+    def _mark(self, state):
+        paths = self.selection()
+        self.just_seen.difference_update(paths)
+        self.app.actions.mark(paths, state)
+
+    def _look(self, path, x, y):
+        """Right-click: the pop-up menu, for all the selected files if it's on one of them."""
+        paths = self.selection()
+        self.app._quick_look(path, x, y, paths if path in paths else None)
 
     def _key(self, event):
-        """S / U mark the selected file; a sort key moves it to its folder."""
+        """S / U mark the selected files; a sort key moves them to its folder."""
         if event.state & 0x4:  # Ctrl+something: not ours
             return None
         sym = event.keysym.lower()
         if sym in ("s", "u") and not event.state & 0x1:
-            self._toggle_mark(seen.SEEN if sym == "s" else seen.UNSEEN)
+            self._mark(seen.SEEN if sym == "s" else seen.UNSEEN)
             return "break"
         key = sort_keys.key_name(event)
         if key in self.app.sort_keys:
             return self._act(lambda p: self.app.actions.move_to(p, self.app.sort_keys[key]))
         return None
 
-    def rename(self, path):
+    def rename(self, paths):
+        if len(paths) > 1:
+            self.app.status.set("Select just one file to rename it, or use Rename files (on the "
+                                "left) for the whole folder.")
+            return
+        path = paths[0]
         stem = os.path.splitext(os.path.basename(path))[0]
         name = simpledialog.askstring("Rename", "New name:", initialvalue=stem,
                                       parent=self.app.root)
         if name:
             self.app.actions.rename(path, name, on_done=lambda new: self.reload(select=new))
 
-    def undo_move(self):
-        """Ctrl+Z: put the last moved file back where it was."""
-        if not self.app.last_sort:
-            return
-        src, dst = self.app.last_sort
-        self.app.last_sort = None
-        if not os.path.exists(dst):
-            self.app.status.set(f"{os.path.basename(dst)} isn't in {os.path.dirname(dst)} any more.")
-            return
-        back = src if not os.path.lexists(src) else files.free_name(
-            os.path.dirname(src), os.path.basename(src))
-        self.app.let_go(dst)
-
-        def work():
-            try:
-                files.move_file(dst, back)
-                error = None
-            except OSError as e:
-                error = e
-            ui_thread.call(lambda: self._undone(back, error))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _undone(self, back, error):
-        if error:
-            self.app.status.set(f"Couldn't put it back: {error}")
-            return
-        self.app.files_changed()
-        if self.folder and _norm(os.path.dirname(back)) == _norm(self.folder):
-            self.reload(select=back)
-        self.app.status.set(f"Put {os.path.basename(back)} back.")
+    def put_back(self, paths):
+        """Files were moved back (Ctrl+Z): select the first, if it's in the folder shown."""
+        if self.app.view == "library" and self.folder and \
+                _norm(os.path.dirname(paths[0])) == _norm(self.folder):
+            self.reload(select=paths[0])
 
     # ------------------------------------------------------------ hooks
     def open_in_editor(self, path):
@@ -675,21 +722,24 @@ class LibraryView(ttk.Frame):
         if self.app.video_path and not self.app.slideshow:
             self.app.toggle_slideshow()
 
-    def mark_changed(self, path):
-        """path's seen / unseen mark changed."""
-        self.browser.redraw(path)
+    def marks_changed(self, paths):
+        """These files were marked seen or unseen."""
+        for path in paths:
+            self.browser.redraw(path)
         self.refilter(select=self.selected)  # (it may not belong in this list any more)
         self._paint_marks()
 
-    def release(self, path):
-        """Stop reading path (it's about to be moved, renamed or deleted)."""
-        if self.preview.path and _norm(self.preview.path) == _norm(path):
+    def release(self, keys):
+        """Stop reading these files (normcased paths): they're about to be moved, renamed or
+        deleted."""
+        if self.preview.path and _norm(self.preview.path) in keys:
             self.preview.stop()
             self.preview.path = None
 
     def shown(self, folder=None, select=None):
         """The library has just been put on screen."""
         folder = folder or self.folder or self.start_folder()
+        self.just_seen.clear()
         if self.folder and _norm(folder) == _norm(self.folder):
             self.reload(select=select)
         else:

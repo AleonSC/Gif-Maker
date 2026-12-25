@@ -31,6 +31,7 @@ from . import theme
 from . import toolbar
 from . import updater
 from . import ui_thread
+from . import windows
 from .export_dialog import ANIMATION_DEFAULTS, ExportDialog
 from .file_browser import FileBrowser
 from .frame_picker import FramePicker
@@ -44,7 +45,8 @@ from .player import Player
 from .quick_look import QuickLook
 from .library import LibraryView
 from .settings_window import SettingsWindow
-from .file_actions import FileActions, same
+from .shortcuts import ShortcutsWindow
+from .file_actions import FileActions, as_list, same
 from .timeline import Timeline
 from .tooltip import Tooltip
 from .version import __version__
@@ -83,6 +85,7 @@ MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | ff.IMAGE_EXTENSIONS  # what folder browsin
 _NO_SHORTCUT_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Button, ttk.Checkbutton)
 # The arrow keys go between files unless a box is being typed in (a focused button is fine).
 SHIFT = 0x1  # Tk's event.state bit for the Shift key
+DOT = "  \u00B7  "  # between a file's details
 _TYPING_WIDGETS = (ttk.Entry, tk.Entry, ttk.Combobox, ttk.Spinbox)
 
 
@@ -111,7 +114,7 @@ class GifMakerApp:
         self.is_image = False  # a still picture is open (no timeline, playing or GIFs)
         self.transform = dict(NO_TRANSFORM)  # rotate/flip/crop last used for saving
         self.sections = []  # (start, end) parts to keep when saving a video
-        self.section_sel = None  # index of the section the markers are editing
+        self.section_sel = None  # index of the section the clip's start and end are editing
         self._loading_section = False
         self.video_token = 0  # bumped per opened video so stale work is ignored
         self.preview_image = None
@@ -152,7 +155,8 @@ class GifMakerApp:
         self.zoom = None  # (x, y, magnification): see _region()
         self.sort_keys = sort_keys.load()  # {key: folder}
         self.settings_window = None
-        self.last_sort = None  # (from, to) of the last file sorted, for Ctrl+Z
+        self.shortcuts_window = None
+        self.last_sort = None  # [(from, to)] of the files last moved, for Ctrl+Z
         self.zoom_job = None
         self.pan = None
         self.pic_edit = dict(pe.NO_EDIT)  # rotate / flip / crop shown, not yet saved
@@ -552,6 +556,9 @@ class GifMakerApp:
         back = ttk.Button(top, text="‹ Library", command=self.show_library)
         back.pack(side="left")
         Tooltip(back, "Back to the folder's files, with the tools  (Esc)")
+        keys = ttk.Button(top, text="?", width=3, command=self.open_shortcuts)
+        keys.pack(side="right", padx=(4, 0))
+        Tooltip(keys, "Keyboard shortcuts  (?)")
         settings = ttk.Button(top, text="Settings", command=self.open_settings)
         settings.pack(side="right")
         Tooltip(settings, lambda: "Dark mode, autoplay, slideshow, sort keys, recording, "
@@ -559,6 +566,10 @@ class GifMakerApp:
                                   + sort_keys.summary(self.sort_keys))
         ttk.Separator(top, orient="vertical").pack(side="right", fill="y", padx=10, pady=3)
         self.slide_btn = ttk.Menubutton(top, text="Slideshow", menu=self._slideshow_menu(top))
+        tools = ttk.Menubutton(top, text="Tools", width=6)
+        tools.config(menu=self._tools_menu(tools))
+        tools.pack(side="right", padx=(4, 0))
+        Tooltip(tools, "Download link, Record screen, Grid player, Timeline edit and Rename files")
         self.slide_btn.pack(side="right")
         Tooltip(self.slide_btn, "Go through the folder's files by themselves  (F5 to start "
                                 "or stop, Esc to stop)")
@@ -579,7 +590,7 @@ class GifMakerApp:
             button.pack(side="right", padx=(4, 0))
             Tooltip(button, tip)
         # The name, bold like the library's title, and its details muted beside it.
-        # width=1 on the details: a long name cuts them off rather than widening the window.
+        # width=1 on the details: a long name leaves them less room, not a wider window.
         self.file_label = ttk.Label(top, text="No file open", style="Muted.TLabel")
         self.file_label.pack(side="left", padx=(16, 0))
         Tooltip(self.file_label, lambda: f"{self.video_path}\nDouble-click to rename it"
@@ -587,6 +598,9 @@ class GifMakerApp:
         self.file_label.bind("<Double-Button-1>", lambda e: self.start_rename())
         self.file_info = ttk.Label(top, style="Muted.TLabel", width=1)
         self.file_info.pack(side="left", fill="x", expand=True, padx=(16, 12))
+        self.file_info.bind("<Configure>", lambda e: self._fit_details())
+        self.file_details = []  # the length, size...: as many as fit are shown
+        Tooltip(self.file_info, lambda: DOT.join(self.file_details) or "No file open")
         self.rename_entry = None
         top_line = ttk.Separator(main, orient="horizontal")
 
@@ -661,7 +675,7 @@ class GifMakerApp:
         Tooltip(self.play_btn, "Play or pause  (Space)")
         self.clip_btn = toolbar.add(g, ttk.Button(g, text="↻ Play clip", width=11,
                                                   command=self.toggle_play_clip))
-        Tooltip(self.clip_btn, "Play the clip between the markers over and over")
+        Tooltip(self.clip_btn, "Play just the clip, over and over")
         speed = toolbar.add(g, ttk.Combobox(g, textvariable=self.play_speed, width=5,
                                             state="readonly",
                                             values=[f"{v:g}×" for v in PLAY_SPEEDS]), gap=6)
@@ -677,11 +691,11 @@ class GifMakerApp:
             button = toolbar.add(g, ttk.Button(g, text=label, width=3,
                                                command=lambda d=delta: self.step(d)), gap=1)
             Tooltip(button, tip)
-        # Quick marking while watching: clip start, clip end, and keep as a section.
-        g = toolbar.group(bar, "MARK")
+        # While watching: clip start, clip end, and keep as a section.
+        g = toolbar.group(bar, "SET CLIP")
         for text, command, tip in (
-                ("[", self.set_start, "Start the clip here (green marker)  ( [ key )"),
-                ("]", self.set_end, "End the clip here (red marker)  ( ] key )")):
+                ("[", self.set_start, "Start the clip here  ( [ key )"),
+                ("]", self.set_end, "End the clip here  ( ] key )")):
             button = toolbar.add(g, ttk.Button(g, text=text, width=2, command=command), gap=1)
             Tooltip(button, tip)
         self.section_btn = toolbar.add(g, ttk.Button(g, text="+ Section", width=9,
@@ -735,9 +749,9 @@ class GifMakerApp:
         sec, marks, caps = self.tab_controls.values()
 
         for text, var, tip, go, key in (
-                ("Start", self.start_text, "green marker; or press [ at the playhead",
+                ("Start", self.start_text, "green handle; or press [ at the playhead",
                  self.goto_start, "Home"),
-                ("End", self.end_text, "red marker; or press ] at the playhead",
+                ("End", self.end_text, "red handle; or press ] at the playhead",
                  self.goto_end, "End")):
             ttk.Label(clip, text=text).pack(side="left", padx=(0, 4))
             entry = ttk.Entry(clip, textvariable=var, width=10)
@@ -746,7 +760,7 @@ class GifMakerApp:
             Tooltip(entry, f"Seconds or m:ss.sss (Enter jumps there). Or drag the {tip}.")
             button = ttk.Button(clip, text="Go", width=4, command=go)
             button.pack(side="left", padx=(0, 12))
-            Tooltip(button, f"Move the playhead to the {text.lower()} marker  ({key})")
+            Tooltip(button, f"Move the playhead to the clip's {text.lower()}  ({key})")
         self.length_label = ttk.Label(clip)
         self.length_label.pack(side="left")
         for var in (self.start_text, self.end_text):
@@ -893,6 +907,8 @@ class GifMakerApp:
         self._bind_editor("<F2>", lambda e: self.start_rename())
         self._bind_editor("<F11>", self.toggle_fullscreen)
         self._bind_editor("<F3>", lambda e: self.toggle_files())
+        self.root.bind("<question>", lambda e: None if isinstance(e.widget, _TYPING_WIDGETS)
+                       else self.open_shortcuts())
         self.root.bind("<Escape>", self._escape)
         self._bind_editor("<F5>", lambda e: self.toggle_slideshow())
         self._bind_editor("<Key>", self._key_sort)  # the sort keys (more specific keys win)
@@ -916,6 +932,15 @@ class GifMakerApp:
         self.root.minsize(bar.winfo_reqwidth() + 24, others + MIN_VIEW_H)
         height = min(others + START_VIEW_H, self.root.winfo_screenheight() - 100)
         self.root.geometry(f"{self.root.winfo_reqwidth()}x{max(height, others + MIN_VIEW_H)}")
+        windows.remember(self.root, "main")
+
+    def _fit_details(self):
+        """Show as many of the open file's details as there's room for."""
+        measure = font.nametofont("TkDefaultFont").measure
+        shown = list(self.file_details)
+        while shown and measure(DOT.join(shown)) > self.file_info.winfo_width() - 2:
+            shown.pop()
+        self.file_info.config(text=DOT.join(shown))
 
     def _show_tab(self, name, remember=False):
         """Show the sections', markers' or captions' controls (remember: next time too)."""
@@ -978,12 +1003,12 @@ class GifMakerApp:
         self.library.pack_forget()
         self.main.pack(fill="both", expand=True)
 
-    def let_go(self, path):
-        """Stop everything reading path, which is about to be moved, renamed or deleted.
-        Returns a function to call afterwards with {old path (normcased): new path}."""
-        self.library.release(path)
-        key = os.path.normcase(os.path.abspath(path))
-        return self._release(lambda p: os.path.normcase(os.path.abspath(p)) == key)
+    def let_go(self, paths):
+        """Stop everything reading a file (or a list of them), about to be moved, renamed or
+        deleted. Returns a function to call afterwards with {old path (normcased): new path}."""
+        keys = {os.path.normcase(os.path.abspath(p)) for p in as_list(paths)}
+        self.library.release(keys)
+        return self._release(lambda p: os.path.normcase(os.path.abspath(p)) in keys)
 
     def files_changed(self):
         """Files were moved, renamed, copied or deleted: list the folders again."""
@@ -997,11 +1022,12 @@ class GifMakerApp:
         if self.view == "library":
             self.library.reload()
 
-    def marks_changed(self, path):
-        """path was marked seen / unseen (or the mark cleared)."""
-        self.browser.redraw(path)
+    def marks_changed(self, paths):
+        """These files were marked seen or unseen."""
+        for path in paths:
+            self.browser.redraw(path)
         if self.view == "library":
-            self.library.mark_changed(path)
+            self.library.marks_changed(paths)
 
     def _show_time(self, t):
         self.pos_label.config(text=f"{ff.format_time(t)} / {ff.format_time(self.duration)}")
@@ -1150,7 +1176,8 @@ class GifMakerApp:
             if not info.has_audio:
                 details.append("no sound")
         self.file_label.config(text=os.path.basename(path), style="Title.TLabel")
-        self.file_info.config(text="  \u00B7  ".join(details))
+        self.file_details = details
+        self._fit_details()
         self.timeline.set_duration(duration)
         self._markers_changed()
         self.video_token += 1
@@ -1267,6 +1294,34 @@ class GifMakerApp:
         theme.on_change(color)
         color()
         return menu
+
+    def tools(self):
+        """[(name, command, what it does)] of the tools, for the library and the editor."""
+        return (
+            ("Download link", self.open_link,
+             "Download a video from YouTube or another site and open it  (Ctrl+L)"),
+            ("Record screen", self.open_recorder,
+             "Record the screen (or part of it), with the computer's sound"),
+            ("Grid player", self.open_grid, "Play several videos at once"),
+            ("Timeline edit", self.open_sequence,
+             "Join parts of several videos and pictures into one video"),
+            ("Rename files", lambda: self.open_rename_tool(
+                self.library.folder if self.view == "library" else None),
+             "Rename everything in this folder with a numbered pattern"))
+
+    def _tools_menu(self, parent):
+        menu = self._menu(parent)
+        for name, command, _ in self.tools():
+            menu.add_command(label=name, command=command,
+                             accelerator="Ctrl+L" if name == "Download link" else "")
+        return menu
+
+    def open_shortcuts(self):
+        if self.shortcuts_window is not None and self.shortcuts_window.winfo_exists():
+            self.shortcuts_window.lift()
+            self.shortcuts_window.focus_set()
+        else:
+            self.shortcuts_window = ShortcutsWindow(self)
 
     def _file_menu(self, parent):
         """The More menu: what else can be done with the open file."""
@@ -1503,11 +1558,12 @@ class GifMakerApp:
             return
         self.open_video(path)
 
-    def _quick_look(self, path, x, y):
-        """Right-click in Files: a pop-up menu with a big preview of the file."""
+    def _quick_look(self, path, x, y, paths=None):
+        """Right-click in Files: a pop-up menu with a big preview of the file (paths: all the
+        files the menu is for, if there are more)."""
         if self.quick_look is None or not self.quick_look.winfo_exists():
             self.quick_look = QuickLook(self)
-        self.quick_look.show(path, x, y)
+        self.quick_look.show(path, x, y, paths)
 
     # -------------------------------------------------------- fullscreen
     def toggle_fullscreen(self, _event=None):
@@ -1783,7 +1839,8 @@ class GifMakerApp:
         self.canvas.itemconfig(self.canvas_img, image="")
         self.canvas.itemconfig(self.canvas_text, text="Open a video, or drag and drop one here.")
         self.file_label.config(text="No file open", style="Muted.TLabel")
-        self.file_info.config(text="")
+        self.file_details = []
+        self._fit_details()
         self.sound_check.config(state="normal")
         self.position.set(0.0)
         self._show_time(0)
@@ -1880,13 +1937,17 @@ class GifMakerApp:
                                      "  (Ctrl+Z puts it back).", undo=(path, dst))
 
     def undo_sort(self):
-        """Put the last sorted file back where it was, and open it."""
+        """Put the last sorted file back where it was, and open it (several files, moved
+        together in the library, are just put back)."""
         if not self.last_sort:
+            return
+        if len(self.last_sort) > 1:
+            self.actions.undo_move()
             return
         if self.busy:
             self.status.set("Wait for the save to finish (or cancel it) first.")
             return
-        src, dst = self.last_sort  # it went from src to dst
+        src, dst = self.last_sort[0]  # it went from src to dst
         if not os.path.exists(dst):
             self.last_sort = None
             self.status.set(f"{os.path.basename(dst)} isn't in {os.path.dirname(dst)} any more.")
@@ -1927,7 +1988,7 @@ class GifMakerApp:
                 self._update_nav()
             return
         if undo:
-            self.last_sort = undo
+            self.last_sort = [undo]
         if after == dst and not self.busy:
             self.open_video(dst)
         else:
@@ -2479,7 +2540,7 @@ class GifMakerApp:
             _, end = self._range()
         except ValueError:
             end = self.duration
-        if end <= t:  # past the end marker: move that out of the way
+        if end <= t:  # past the clip's end: move that out of the way
             self.end_text.set(ff.format_time(self.duration))
         self.start_text.set(ff.format_time(t))
 
@@ -2491,19 +2552,19 @@ class GifMakerApp:
             start, _ = self._range()
         except ValueError:
             start = 0.0
-        if start >= t:  # before the start marker: move that out of the way
+        if start >= t:  # before the clip's start: move that out of the way
             self.start_text.set(ff.format_time(0))
         self.end_text.set(ff.format_time(t))
 
     def goto_start(self):
-        """Move the playhead to the start (green) marker."""
+        """Move the playhead to the clip's start."""
         try:
             self._goto_time(max(0.0, self._range()[0]))
         except ValueError:
             pass
 
     def goto_end(self):
-        """Move the playhead to the end (red) marker."""
+        """Move the playhead to the clip's end."""
         try:
             self._goto_time(min(self._range()[1], self.duration))
         except ValueError:
@@ -2841,7 +2902,7 @@ class GifMakerApp:
         self._sections_changed()
 
     def _select_section(self, index):
-        """Edit a section with the markers (index None: stop editing)."""
+        """Edit a section with the clip's start and end (index None: stop editing)."""
         self.section_sel = index
         if index is not None:
             self._show_tab("Sections")
@@ -2863,10 +2924,10 @@ class GifMakerApp:
         self._count_tab("Sections", n)
         self._show_tools(self.section_tools, self.section_label, n)
         if not n:
-            text = ("None. To keep several parts in one video, mark each and click + Section; "
+            text = ("None. To keep several parts in one video, set the clip and click + Section; "
                     "Save video cuts out the rest.")
         elif editing:
-            text = (f"Editing {self.section_sel + 1} of {n}: the markers move it. "
+            text = (f"Editing {self.section_sel + 1} of {n}: the clip's start and end move it. "
                     "Click \u2713 Done when it's right.")
         else:
             total = sum(e - s for s, e in ff.merge_sections(self.sections))
@@ -2875,7 +2936,7 @@ class GifMakerApp:
         self.section_label.config(text=text)
 
     def _on_marker(self, which, t, final):
-        """A loop marker on the timeline was dragged to t."""
+        """The clip's start or end was dragged to t on the timeline."""
         if not self.video_path:
             return
         try:
@@ -2911,7 +2972,7 @@ class GifMakerApp:
 
     # -------------------------------------------------------------- make
     def make_gif(self):
-        """Make an animation (GIF, WebP or PNG) of the markers or of each section."""
+        """Make an animation (GIF, WebP or PNG) of the clip or of each section."""
         self.stop_slideshow()  # the file mustn't change under the window that opens
         if self.busy or self.is_image:
             return
@@ -2921,12 +2982,12 @@ class GifMakerApp:
         choices = []
         rng = self._loop_range_quiet()
         if rng:
-            choices.append(("The loop markers", [rng], False))
+            choices.append(("The clip", [rng], False))
         if self.sections:
             sections = sorted(self.sections)
             choices.append((f"Each section as its own file ({len(sections)})", sections, True))
         if not choices:
-            self._valid_range()  # explains what's wrong with the markers
+            self._valid_range()  # explains what's wrong with the clip
             return
         self.stop_playback()
         if self.fullscreen:  # so the window isn't hidden behind the video
@@ -2947,7 +3008,7 @@ class GifMakerApp:
                      formats=self.formats, max_seconds=MAX_GIF_SECONDS)
 
     def _loop_range_quiet(self):
-        """The marker range if it's usable, else None (without complaining)."""
+        """The clip's range if it's usable, else None (without complaining)."""
         try:
             start, end = self._range()
         except ValueError:
@@ -3004,7 +3065,7 @@ class GifMakerApp:
 
     # ------------------------------------------------------------- video
     def save_clip_video(self):
-        """Save the sections (or the marker range if there are none) as a new video."""
+        """Save the sections (or the clip if there are none) as a new video."""
         self.stop_slideshow()  # the file mustn't change under the window that opens
         if self.busy or self.is_image:
             return
@@ -3019,7 +3080,7 @@ class GifMakerApp:
             rng = self._valid_range()
             if not rng:
                 return
-            choices = [("The loop markers", [rng], False)]
+            choices = [("The clip", [rng], False)]
         self.stop_playback()
         if self.fullscreen:
             self.toggle_fullscreen()

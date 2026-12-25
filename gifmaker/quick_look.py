@@ -4,7 +4,8 @@ menu, with a big preview of the file and its menu docked beside it.
 The picture (or the video, playing silently on a loop) is on the left, the menu
 (open, rename, move or copy to a folder, show in folder, copy path, delete) on the
 right. Like a menu, it closes when you pick something, press Esc or click anywhere
-else.
+else. For several files (chosen in the library), it shows the one that was clicked, and
+the menu is for all of them.
 """
 
 import os
@@ -45,7 +46,8 @@ class QuickLook(tk.Toplevel):
         except tk.TclError:
             pass
         self.app = app
-        self.path = None
+        self.path = None  # the file shown
+        self.paths = []  # what the menu is for: that file, or all the ones chosen
         self.info = None
         self.token = 0  # bumped on each file: stale frame grabs are dropped
         self.photo = None
@@ -111,29 +113,29 @@ class QuickLook(tk.Toplevel):
                                 justify="left", wraplength=wrap)
         self.details.pack(fill="x")
         self._separator()
-        self._item("Open", "Enter", self.open_in_main, bold=True)
-        self._separator()
-        state = seen.get(self.path) if self.path else None
-        if state != seen.SEEN:
-            self._item("Mark as seen", "S", lambda: self.mark_as(seen.SEEN),
-                       color=seen.COLORS[seen.SEEN])
-        if state != seen.UNSEEN:
+        several = len(self.paths) > 1
+        if not several:
+            self._item("Open", "Enter", self.open_in_main, bold=True)
+            self._separator()
+        are_seen = {seen.is_seen(p) for p in self.paths}
+        if are_seen != {True}:
+            self._item("Mark as seen", "S", lambda: self.mark_as(seen.SEEN), color=seen.COLOR)
+        if are_seen != {False}:
             self._item("Mark as unseen", "U", lambda: self.mark_as(seen.UNSEEN),
-                       color=seen.COLORS[seen.UNSEEN])
-        if state:
-            self._item("Clear mark", "", lambda: self.mark_as(None))
+                       color=theme.colors["muted"])
         self._separator()
-        self._item("Rename", "F2", self.start_rename)
+        if not several:
+            self._item("Rename", "F2", self.start_rename)
         self._item("Move to folder...", "", lambda: self.move_or_copy(copy=False))
         self._item("Copy to folder...", "", lambda: self.move_or_copy(copy=True))
         keys = getattr(self.app, "sort_keys", {}) or {}
-        for key, folder in sort_keys._ordered(keys):
+        for key, folder in sort_keys.ordered(keys):
             name = os.path.basename(os.path.normpath(folder)) or folder
             self._item(f"Move to {name}", sort_keys.label(key),
                        lambda f=folder: self.move_to(f))
         self._separator()
         self._item("Show in folder", "Ctrl+E", self.reveal)
-        self._item("Copy path", "", self.copy_path)
+        self._item("Copy paths" if several else "Copy path", "", self.copy_path)
         self._separator()
         self._item("Delete", "Del", self.delete)
         tk.Frame(self.menu, bg=bg, height=4).pack(fill="x")
@@ -172,13 +174,15 @@ class QuickLook(tk.Toplevel):
         self.items.append(widgets)
 
     # ----------------------------------------------------------- showing
-    def show(self, path, x, y):
-        """Pop up for path with the menu's corner at the mouse (x, y on the screen)."""
+    def show(self, path, x, y, paths=None):
+        """Pop up for path with the menu's corner at the mouse (x, y on the screen). paths:
+        all the files the menu is for, if there are more."""
         self._cancel_rename()
         self.player.stop()
         self.token += 1
         self.shown_at = time.monotonic()
         self.path = path
+        self.paths = list(paths or [path])
         self.info = None
         self.photo = None
         self.screen = cursor_monitor(self.app.root)
@@ -276,6 +280,10 @@ class QuickLook(tk.Toplevel):
 
     def _update_labels(self):
         path = self.path
+        if len(self.paths) > 1:
+            self.name_label.config(text=f"{len(self.paths)} files selected")
+            self.details.config(text=f"Showing {os.path.basename(path)}")
+            return
         self.name_label.config(text=os.path.basename(path) if path else "")
         parts = []
         try:
@@ -362,25 +370,17 @@ class QuickLook(tk.Toplevel):
         self.withdraw()  # kept for next time: opens instantly
 
     def _take(self):
-        """Close the pop-up and return the file it was for (None if it's gone)."""
-        path = self.path
+        """Close the pop-up and return the files it was for that can be changed now."""
+        paths = self.paths
         self.close()
-        if not path:
-            return None
-        if self.app.busy:
-            self.app.status.set("Wait for the save to finish (or cancel it) first.")
-            return None
-        if not os.path.exists(path):
-            self.app.status.set(f"{os.path.basename(path)} isn't there any more.")
-            return None
-        return path
+        return self.app.actions.usable(paths)
 
     # ----------------------------------------------------------- actions
     # (done by app.actions, a FileActions, so the library does them the same way)
     def mark_as(self, state):
-        path = self.path
+        paths = self.paths
         self.close()
-        self.app.actions.mark(path, state)
+        self.app.actions.mark(paths, state)
 
     def open_in_main(self):
         path = self.path
@@ -389,32 +389,26 @@ class QuickLook(tk.Toplevel):
             self.app._browser_open(path)
 
     def reveal(self):
-        path = self._take()
-        self.app.actions.reveal(path)
+        self.app.actions.reveal(self._take())
 
     def copy_path(self):
-        path = self.path
+        paths = self.paths
         self.close()
-        self.app.actions.copy_path(path)
+        self.app.actions.copy_path(paths)
 
     def delete(self):
-        path = self._take()
-        self.app.actions.delete(path)
+        self.app.actions.delete(self._take())
 
     def move_or_copy(self, copy):
-        path = self._take()
-        if path:
-            self.app.actions.move_or_copy(path, copy)
+        self.app.actions.move_or_copy(self._take(), copy)
 
     def move_to(self, folder):
-        path = self._take()
-        if path:
-            self.app.actions.move_to(path, folder)
+        self.app.actions.move_to(self._take(), folder)
 
     # ------------------------------------------------------------ rename
     def start_rename(self):
         """Edit the name in place, at the top of the menu; Enter renames."""
-        if not self.path or self.renaming is not None:
+        if not self.path or self.renaming is not None or len(self.paths) > 1:
             return
         stem = os.path.splitext(os.path.basename(self.path))[0]
         entry = self.renaming = ttk.Entry(self.rename_holder, width=30)
@@ -438,6 +432,6 @@ class QuickLook(tk.Toplevel):
         if entry is None:
             return
         name = entry.get()
-        path = self._take()  # closes the pop-up (and the entry)
-        if path:
-            self.app.actions.rename(path, name)
+        paths = self._take()  # closes the pop-up (and the entry)
+        if paths:
+            self.app.actions.rename(paths[0], name)

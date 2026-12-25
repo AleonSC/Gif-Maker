@@ -146,10 +146,6 @@ def moved_all(pairs):
         store.moved_all(pairs)
 
 
-def moved(src, dst):
-    moved_all([(src, dst)])
-
-
 def forget(path):
     """path was deleted: every store drops its record."""
     for store in _stores:

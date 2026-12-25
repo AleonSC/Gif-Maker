@@ -40,7 +40,7 @@ def save(keys):
     theme.save_setting(SETTING, keys)
 
 
-def _ordered(keys):
+def ordered(keys):
     return sorted(keys.items(), key=lambda kf: (len(kf[0]) > 1, kf[0].isalpha(), kf[0].zfill(3)))
 
 
@@ -48,7 +48,7 @@ def summary(keys):
     """A short list of the keys for tooltips."""
     if not keys:
         return "No sort keys yet."
-    return "\n".join(f"{label(k)}  →  {f}" for k, f in _ordered(keys))
+    return "\n".join(f"{label(k)}  →  {f}" for k, f in ordered(keys))
 
 
 class SortKeysPanel(ttk.Frame):
@@ -103,7 +103,7 @@ class SortKeysPanel(ttk.Frame):
 
     def _fill(self, select=None):
         self.tree.delete(*self.tree.get_children())
-        for key, folder in _ordered(self.keys):
+        for key, folder in ordered(self.keys):
             missing = "" if os.path.isdir(folder) else "   (not found)"
             self.tree.insert("", "end", iid=key, values=(label(key), folder + missing))
         if select in self.keys:

@@ -13,6 +13,7 @@ from . import similarity as sim
 from . import theme
 from . import toolbar
 from . import ui_thread
+from . import windows
 from .tooltip import Tooltip
 
 ORDERS = ("Name", "Date modified", "Size", "Colour")
@@ -56,6 +57,7 @@ class RenameTool(tk.Toplevel):
         self.title("Rename files")
         self.geometry("860x640")
         self.minsize(640, 420)
+        windows.remember(self, "rename")
         theme.style_window(self)
 
         self.all_files = tk.BooleanVar(value=False)

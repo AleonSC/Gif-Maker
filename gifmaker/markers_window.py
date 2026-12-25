@@ -14,6 +14,7 @@ from tkinter import messagebox, simpledialog, ttk
 from . import ffmpeg_tools as ff
 from . import markers
 from . import theme
+from . import windows
 from .tooltip import Tooltip
 
 
@@ -37,6 +38,7 @@ class MarkersWindow(tk.Toplevel):
         self.title("Markers")
         self.geometry("540x420")
         self.minsize(500, 240)
+        windows.remember(self, "markers")
         theme.style_window(self)
         self.transient(master.winfo_toplevel())
         self.shown_path = None

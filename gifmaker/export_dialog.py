@@ -40,7 +40,7 @@ class ExportDialog(tk.Toplevel):
 
     mode is "snapshot" (the frame at `time`), "gif" (an animation, played at its
     fps and speed) or "video" (played with sound). choices is a list of
-    (label, sections, separate): what can be saved, e.g. the loop markers or each
+    (label, sections, separate): what can be saved, e.g. the clip or each
     section as its own file; the preview plays the chosen sections in turn. With
     more than one choice the user picks with radio buttons.
 
