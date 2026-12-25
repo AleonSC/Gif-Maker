@@ -4,6 +4,7 @@ import tkinter as tk
 
 from . import theme
 from .ffmpeg_tools import format_time
+from .tooltip import hint_window
 
 MARGIN = 12  # pixels left/right of the track, so the markers can be grabbed at the ends
 GRAB = 8  # how close (pixels) the mouse must be to grab a marker
@@ -253,13 +254,8 @@ class Timeline(tk.Canvas):
             self.flag_tip.destroy()
             self.flag_tip = None
         if text:
-            self.flag_tip = tip = tk.Toplevel(self)
-            tip.wm_overrideredirect(True)
-            tip.wm_geometry(f"+{self.winfo_rootx() + int(x) + 8}"
-                            f"+{self.winfo_rooty() + self.winfo_height() + 2}")
-            tk.Label(tip, text=text, background=theme.colors["tip"],
-                     foreground=theme.colors["tip_fg"], relief="solid", borderwidth=1,
-                     padx=6, pady=2, wraplength=360, justify="left").pack()
+            self.flag_tip = hint_window(self, text, (self.winfo_rootx() + int(x) + 8,
+                                                     self.winfo_rooty(), 1, self.winfo_height()))
 
     def _hover(self, event):
         over_track = self.dragging is None and self.duration and event.y < LANE_TOP - 2

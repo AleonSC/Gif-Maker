@@ -16,6 +16,7 @@ from . import files
 from . import seen
 from . import sort_keys
 from . import theme
+from . import toolbar
 from . import ui_thread
 from .file_browser import FileBrowser
 from .player import Player
@@ -203,6 +204,9 @@ class LibraryView(ttk.Frame):
         self.update_btn = ttk.Button(status, command=self.app.install_update)
         self.count_label = ttk.Label(status, style="Muted.TLabel")
         self.count_label.pack(side="right")
+        self.cancel_btn = ttk.Button(status, text="Cancel", command=self.app.cancel)
+        self.progress = ttk.Progressbar(status, maximum=1.0, length=160,
+                                        variable=self.app.save_progress)
         ttk.Separator(self, orient="horizontal").pack(side="bottom", fill="x")
 
         body = ttk.Frame(self)
@@ -217,7 +221,8 @@ class LibraryView(ttk.Frame):
         self.panel.pack(side="right", fill="y")
         self.panel.pack_propagate(False)
         # A handle on the panel's left edge: drag it to make the panel (and preview) wider.
-        handle = tk.Frame(body, width=7, cursor="sb_h_double_arrow", bd=0)
+        handle = self.handle = tk.Frame(body, width=7, cursor="sb_h_double_arrow", bd=0,
+                                        bg=theme.colors["bg"])
         handle.pack(side="right", fill="y")
         ttk.Separator(handle, orient="vertical").place(relx=0.5, y=0, relheight=1)
         handle.bind("<B1-Motion>", self._drag_panel)
@@ -227,34 +232,35 @@ class LibraryView(ttk.Frame):
         main = ttk.Frame(body, padding=(12, 10, 6, 0))
         main.pack(side="left", fill="both", expand=True)
 
-        bar = ttk.Frame(main)
+        bar = self.filter_bar = toolbar.Flow(main)
         bar.pack(fill="x", pady=(0, 8))
+        g = bar.group()
         self.mark_buttons = {}
         for value, text in (("all", "All"), ("unseen", "Unseen"), ("seen", "Seen"),
                             ("unmarked", "Unmarked")):
-            b = ttk.Radiobutton(bar, text=text, value=value, variable=self.mark_filter,
+            b = ttk.Radiobutton(g, text=text, value=value, variable=self.mark_filter,
                                 style="Toolbutton")
             b.pack(side="left", padx=(0, 2))
             self.mark_buttons[value] = (b, text)
-        ttk.Frame(bar, width=14).pack(side="left")
+        g = bar.group()
         for value, text in (("all", "Videos & pictures"), ("videos", "Videos"),
                             ("pictures", "Pictures")):
-            ttk.Radiobutton(bar, text=text, value=value, variable=self.kind_filter,
+            ttk.Radiobutton(g, text=text, value=value, variable=self.kind_filter,
                             style="Toolbutton").pack(side="left", padx=(0, 2))
-        ttk.Frame(bar, width=14).pack(side="left")
-        auto = ttk.Checkbutton(bar, text="Mark seen on click", variable=self.auto_seen,
+        auto = ttk.Checkbutton(bar.group(), text="Mark seen on click", variable=self.auto_seen,
                                style="Toolbutton")
         auto.pack(side="left")
         Tooltip(auto, "While this is on, every file you click on (or arrow to) that has no "
                       "mark yet is marked as seen. Files you marked unseen stay unseen.")
-        size = ttk.Scale(bar, from_=80, to=320, length=90,
+        g = bar.group()
+        ttk.Label(g, text="Sort").pack(side="left", padx=(0, 4))
+        ttk.Combobox(g, textvariable=self.sort, values=SORTS, state="readonly",
+                     width=13).pack(side="left")
+        ttk.Label(g, text="Size").pack(side="left", padx=(12, 4))
+        size = ttk.Scale(g, from_=80, to=320, length=90,
                          command=lambda v: self.browser._size_changed())
-        size.pack(side="right")
+        size.pack(side="left")
         Tooltip(size, "Thumbnail size (or Ctrl + mouse wheel over them)")
-        ttk.Label(bar, text="Size").pack(side="right", padx=(12, 4))
-        ttk.Combobox(bar, textvariable=self.sort, values=SORTS, state="readonly",
-                     width=13).pack(side="right")
-        ttk.Label(bar, text="Sort").pack(side="right", padx=(0, 4))
 
         self.browser = FileBrowser(main, self.app.ffmpeg, self._picked, None,
                                    on_look=self.app._quick_look, on_activate=self.open_in_editor,
@@ -270,14 +276,23 @@ class LibraryView(ttk.Frame):
 
         self._build_panel()
         self._fill_sidebar()
+        body.bind("<Configure>", lambda e: self._fit_panel())
+
+    def _widest_panel(self):
+        """As wide as the panel can be, keeping room for the files and their filters."""
+        room = max(300, self.filter_bar.widest() + 30)
+        return max(PANEL_MIN_W, self.body.winfo_width() - SIDEBAR_W - room)
 
     def _drag_panel(self, event):
-        body_w = self.body.winfo_width()
-        right = self.body.winfo_rootx() + body_w
-        widest = max(PANEL_MIN_W, body_w - SIDEBAR_W - 300)  # keep room for the files
-        self.panel_w = int(min(max(right - event.x_root, PANEL_MIN_W), widest))
-        self.panel.config(width=self.panel_w)
-        wrap = self.panel_w - 30
+        right = self.body.winfo_rootx() + self.body.winfo_width()
+        self.panel_w = int(min(max(right - event.x_root, PANEL_MIN_W), self._widest_panel()))
+        self._fit_panel()
+
+    def _fit_panel(self):
+        """Make the panel the width chosen, or what a smaller window has room for."""
+        width = min(self.panel_w, self._widest_panel())
+        self.panel.config(width=width)
+        wrap = width - 30
         for label in (self.name_label, self.details, self.hint):
             label.config(wraplength=wrap)
 
@@ -414,6 +429,7 @@ class LibraryView(ttk.Frame):
         for s, b in self.mark_btns.items():
             on = state == s
             color = seen.COLORS[s]
+            b.config(highlightbackground=theme.colors.get("border", theme.colors["bg"]))
             if on:
                 b.config(bg=color, fg="#ffffff", activebackground=color, activeforeground="#ffffff")
             else:
@@ -424,6 +440,7 @@ class LibraryView(ttk.Frame):
             b.config(state="normal" if self.selected else "disabled")
 
     def _recolor(self):
+        self.handle.config(bg=theme.colors["bg"])
         self._fill_sidebar()
         self._fill_actions()
         self._paint_marks()
@@ -432,6 +449,14 @@ class LibraryView(ttk.Frame):
         """A newer GifMaker is out: offer it in the status bar."""
         self.update_btn.config(text=f"Update to {found['version']}")
         self.update_btn.pack(side="right", padx=(10, 0), before=self.count_label)
+
+    def show_busy(self, busy):
+        """A save has started (or ended): show how far it is, and Cancel, here too."""
+        for widget in (self.cancel_btn, self.progress):
+            if busy:
+                widget.pack(side="right", padx=(6, 0), before=self.count_label)
+            else:
+                widget.pack_forget()
 
     # ---------------------------------------------------------- folders
     def _recent(self):
@@ -552,7 +577,8 @@ class LibraryView(ttk.Frame):
         self.selected = path
         self.name_label.config(text=os.path.basename(path) if path else "No file selected")
         self.details.config(text="")
-        self.open_btn.config(state="normal" if path else "disabled")
+        self.open_btn.config(state="normal" if path else "disabled", text=(
+            "Back to editor  (Enter)" if self.app.is_open(path) else "Open in editor  (Enter)"))
         self._fill_actions()
         self._paint_marks()
         if self.app.view == "library":

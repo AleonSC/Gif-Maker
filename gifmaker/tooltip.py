@@ -1,10 +1,39 @@
 """Hover hints for widgets."""
 
 import tkinter as tk
+from tkinter import font
 
 from . import theme
 
 _CHECK_MS = 250  # how often a shown hint checks the mouse is still over its widget
+_WRAP = 60  # characters (about) in a line of a hint
+
+
+def hint_window(widget, text, spot):
+    """A small window with text (long ones wrap) by spot, (x, y, width, height) on the
+    screen: under it, or over or beside it if that would go off the monitor."""
+    from .screen_recorder import cursor_monitor  # (here: it imports this module)
+
+    tip = tk.Toplevel(widget)
+    tip.wm_overrideredirect(True)
+    label = tk.Label(tip, text=text, background=theme.colors["tip"],
+                     foreground=theme.colors["tip_fg"], relief="solid", borderwidth=1,
+                     padx=6, pady=2, justify="left")
+    label.config(wraplength=_WRAP * font.Font(root=widget, font=label.cget("font")).measure("0"))
+    label.pack()
+    w, h = label.winfo_reqwidth(), label.winfo_reqheight()
+    left, top, sw, sh = cursor_monitor(widget.winfo_toplevel())
+    right, bottom = left + sw, top + sh
+    x, y, spot_w, spot_h = spot
+    if y + spot_h + 4 + h <= bottom:
+        y += spot_h + 4
+    elif y - 4 - h >= top:
+        y -= h + 4
+    else:  # something as tall as the screen: beside it, level with the mouse
+        x = x + spot_w + 4 if x + spot_w + 4 + w <= right else x - w - 4
+        y = min(widget.winfo_pointery(), bottom - h)
+    tip.wm_geometry(f"+{max(left, min(x, right - w))}+{max(top, y)}")
+    return tip
 
 
 class Tooltip:
@@ -28,18 +57,12 @@ class Tooltip:
     def _show(self, _event):
         if Tooltip._shown is not None:
             Tooltip._shown._hide()
+        w = self.widget
         try:
-            x = self.widget.winfo_rootx()
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
-            self.tip = tk.Toplevel(self.widget)
+            self.tip = hint_window(w, self.text() if callable(self.text) else self.text, (
+                w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height()))
         except tk.TclError:
             return
-        self.tip.wm_overrideredirect(True)
-        self.tip.wm_geometry(f"+{x}+{y}")
-        text = self.text() if callable(self.text) else self.text
-        tk.Label(self.tip, text=text, background=theme.colors["tip"],
-                 foreground=theme.colors["tip_fg"], relief="solid",
-                 borderwidth=1, padx=6, pady=2).pack()
         Tooltip._shown = self
         self.check_job = self.widget.after(_CHECK_MS, self._check)
 

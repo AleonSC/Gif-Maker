@@ -16,6 +16,7 @@ LIGHT = {
     "bg": "#f0f0f0",  # replaced by the native theme's own background in apply()
     "fg": "#000000", "muted": "#5f5f5f", "error": "#c00000",
     "field": "#ffffff", "select": "#0078d7", "select_fg": "#ffffff",
+    "accent_hover": "#1a88e0", "accent_pressed": "#005fa8",
     "track": "#c8c8c8", "range": "#9cc3f5", "lane": "#e6e6e6", "playhead": "#222222",
     "tip": "#ffffe0", "tip_fg": "#000000",
 }
@@ -23,6 +24,7 @@ DARK = {
     "bg": "#1e1e1e", "fg": "#e6e6e6", "muted": "#a3a3a3", "error": "#ff6b6b",
     "button": "#2d2d2d", "button_hover": "#3a3a3a", "button_pressed": "#454545",
     "border": "#4a4a4a", "field": "#2a2a2a", "select": "#2f6db3", "select_fg": "#ffffff",
+    "accent_hover": "#3b7dc8", "accent_pressed": "#265a94",
     "trough": "#333333", "disabled": "#6f6f6f",
     "track": "#4a4a4a", "range": "#2f5f9e", "lane": "#2a2a2a", "playhead": "#f0f0f0",
     "tip": "#333333", "tip_fg": "#eeeeee",
@@ -60,6 +62,7 @@ def apply(root, use_dark):
             # clam keeps colours that were set on it, so put its defaults back.
             _style_clam_light(style)
         colors["bg"] = style.lookup("TFrame", "background") or "#f0f0f0"
+    _style_accent(style)
     for name in ("Muted.TLabel", "Error.TLabel"):
         style.configure(name, foreground=colors["muted" if name.startswith("Muted") else "error"])
     root.configure(bg=colors["bg"])
@@ -85,6 +88,10 @@ def _style_dark(style, root):
     style.configure("TButton", background=c["button"])
     style.map("TButton", background=[("pressed", c["button_pressed"]), ("active", c["button_hover"]),
                                      ("disabled", c["bg"])],
+              lightcolor=[("pressed", c["button_pressed"])], darkcolor=[("pressed", c["button_pressed"])])
+    # (tabs and filters: clam's own hover colour is nearly white, like the text on it)
+    style.map("Toolbutton", background=[("disabled", c["bg"]), ("pressed", c["button_pressed"]),
+                                        ("active", c["button_hover"])],
               lightcolor=[("pressed", c["button_pressed"])], darkcolor=[("pressed", c["button_pressed"])])
     for widget in ("TCheckbutton", "TRadiobutton"):
         style.configure(widget, indicatorbackground=c["field"], indicatorforeground=c["fg"])
@@ -122,6 +129,8 @@ def _style_clam_light(style):
     style.configure("TButton", background=bg)
     style.map("TButton", background=[("pressed", "#bab5ab"), ("active", "#eeebe7"), ("disabled", bg)],
               lightcolor=[("pressed", "#bab5ab")], darkcolor=[("pressed", "#bab5ab")])
+    style.map("Toolbutton", background=[("disabled", bg), ("pressed", "#bab5ab"), ("active", "#eeebe7")],
+              lightcolor=[("pressed", "#bab5ab")], darkcolor=[("pressed", "#bab5ab")])
     for widget in ("TCheckbutton", "TRadiobutton"):
         style.configure(widget, indicatorbackground="#ffffff", indicatorforeground="#000000")
         style.map(widget, background=[("active", "#eeebe7")],
@@ -145,6 +154,27 @@ def _style_clam_light(style):
     style.configure("Treeview.Heading", background=bg, foreground="#000000",
                     bordercolor="#9e9a91")
     style.map("Treeview.Heading", background=[("active", "#eeebe7")])
+
+
+def _style_accent(style):
+    """Accent.TButton: the button a window is there for, in the accent colour. The native
+    Windows theme draws its buttons in its own colours only, so the border is clam's."""
+    c = colors
+    try:
+        style.element_create("Accent.border", "from", "clam", "Button.border")
+    except tk.TclError:  # made already
+        pass
+    style.layout("Accent.TButton", [("Accent.border", {"sticky": "nswe", "border": "1", "children": [
+        ("Button.focus", {"sticky": "nswe", "children": [
+            ("Button.padding", {"sticky": "nswe", "children": [
+                ("Button.label", {"sticky": "nswe"})]})]})]})])
+    states = [("disabled", c["bg"]), ("pressed", c["accent_pressed"]), ("active", c["accent_hover"])]
+    style.configure("Accent.TButton", background=c["select"], foreground=c["select_fg"],
+                    bordercolor=c["select"], lightcolor=c["select"], darkcolor=c["select"],
+                    focuscolor=c["select_fg"])
+    style.map("Accent.TButton", background=states, lightcolor=states, darkcolor=states,
+              bordercolor=[("disabled", c.get("border", "#adadad"))],
+              foreground=[("disabled", c.get("disabled", "#8a8a8a"))])
 
 
 def _all_windows(root):

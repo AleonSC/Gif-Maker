@@ -262,7 +262,7 @@ class SettingsWindow(tk.Toplevel):
         language = _setting_var(tk.StringVar, "captions_language", "Detect it")
         if language.get() not in captions.LANGUAGES:
             language.set("Detect it")
-        self._note(p, "Make captions (in the editor's CAPTIONS row) turns a video's speech into "
+        self._note(p, "Make captions (in the editor's Captions tab) turns a video's speech into "
                       "captions with Whisper, on this computer: nothing is uploaded. The speech "
                       "model is downloaded the first time it's used.")
         self._choice_row(p, "Speech model", model, list(captions.MODELS), width=34,

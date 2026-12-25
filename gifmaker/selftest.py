@@ -180,9 +180,58 @@ def run(report_path):
         try:
             theme.apply(root, True)
             dark = ttk.Style(root).theme_use()
+            for name in ("TButton", "Toolbutton", "TCheckbutton", "TMenubutton"):
+                # near-white text must not end up on clam's near-white hover colour
+                hover = ttk.Style(root).lookup(name, "background", ["active"])
+                assert max(root.winfo_rgb(hover)) < 0x8000, f"{name} hover is {hover}"
             theme.apply(root, False)
             return (f"dark uses {dark}, light uses {ttk.Style(root).theme_use()}; "
                     f"Windows prefers dark: {theme.system_prefers_dark()}")
+        finally:
+            root.destroy()
+
+    def accent_button():
+        # The main button is in the accent colour on the screen itself, in both schemes
+        # (the native Windows theme ignores the colours of its own buttons).
+        import tkinter as tk
+        from tkinter import ttk
+        from . import theme
+        from .screen_recorder import grab_screen_ppm
+        seen = []
+        for dark in (True, False):
+            root = tk.Tk()
+            try:
+                theme.apply(root, dark)
+                button = ttk.Button(root, text="Make GIF...", style="Accent.TButton")
+                button.pack(padx=40, pady=40)
+                root.geometry("+60+60")
+                root.attributes("-topmost", True)
+                root.after(700, root.quit)
+                root.mainloop()
+                area = (button.winfo_rootx() + 4, button.winfo_rooty() + 4, 2, 2)
+                ppm = grab_screen_ppm(ff.find_ffmpeg(), area)
+                assert ppm, "couldn't look at the screen"
+                want = [c >> 8 for c in root.winfo_rgb(theme.colors["select"])]
+                got = list(ppm[-3:])
+                assert max(abs(a - b) for a, b in zip(want, got)) < 24, (dark, want, got)
+                seen.append(f"{'dark' if dark else 'light'} #{bytes(got).hex()}")
+            finally:
+                root.destroy()
+        return ", ".join(seen)
+
+    def hover_hints():
+        # A long hint by the bottom right corner wraps, and stays on the screen.
+        import tkinter as tk
+        from .tooltip import hint_window
+        root = tk.Tk()
+        try:
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+            tip = hint_window(root, "A long hint about something. " * 15,
+                              (sw - 30, sh - 30, 20, 20))
+            root.update()
+            x, y, w, h = tip.winfo_rootx(), tip.winfo_rooty(), tip.winfo_width(), tip.winfo_height()
+            assert x >= 0 and y >= 0 and x + w <= sw and y + h <= sh, (x, y, w, h, sw, sh)
+            return f"{w}x{h} at {x},{y} of {sw}x{sh}"
         finally:
             root.destroy()
 
@@ -352,6 +401,8 @@ def run(report_path):
     check("sound", sound)
     check("drag and drop", drag_and_drop)
     check("dark mode", dark_mode)
+    check("accent button", accent_button)
+    check("hover hints", hover_hints)
     check("download from a link", link_download)
     check("screen recording", screen_recording)
     with open(report_path, "w", encoding="utf-8") as f:

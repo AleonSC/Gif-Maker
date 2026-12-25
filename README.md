@@ -6,6 +6,7 @@ A small Windows desktop app for turning a section of a video into a GIF.
 them by **Unseen / Seen / Unmarked** and **Videos / Pictures**, search by name, and sort by
 name, date or size. Click a file to see it (videos play silently) with its actions beside
 it; double-click or Enter opens it in the editor, and **‹ Library** (or Esc) comes back.
+The open file stays as you left it (clip, sections and all): open it again to carry on.
 Arrow keys move through the files, **S** / **U** mark them seen or unseen (in the Unseen
 list, marking one moves on to the next), a sort key moves the file to its folder (Ctrl+Z
 puts it back), F2 renames and Del deletes. On the left: **Recent folders** (or drag a folder
@@ -31,7 +32,7 @@ result and Save below them.
 
 1. **Open...** (Ctrl+O; mp4, mkv, mov, avi, webm, ...), drag a video from Explorer into the
    window, or drop one onto `GifMaker.exe`.
-2. Press **Play** (or the spacebar) to watch it with sound (untick **Sound** to mute; tick
+2. Press **Play** (or the spacebar) to watch it with sound (untick **On** under Sound to mute; tick
    **Loop** to have it start over at the end), or
    click and drag on the timeline / use the step buttons / Shift+←→ to find the part
    you want. While you drag, the preview shows quick keyframe thumbnails; the exact frame
@@ -79,10 +80,10 @@ with the same preview window for rotating and cropping first.
 cut exactly at the markers, after the same rotate/crop preview. To keep several parts of
 a video, set the markers and click **+ Section** for each part: the sections appear in
 the orange strip under the timeline (click one to change it with the markers, then
-**✓ Done**), and **Save video...** joins them in time order and cuts out the rest, or
+**✓ Done**; the **Sections** tab at the bottom removes one, or all of them), and **Save video...** joins them in time order and cuts out the rest, or
 saves each section as its own numbered video.
 
-**Markers** note moments in a video: press **M** (or **+ Marker** in the MARKERS row) to put a
+**Markers** note moments in a video: press **M** (or **+ Marker** in the **Markers** tab) to put a
 marker with a note at the playhead. Markers show as blue flags under the timeline (hover
 to read the note, click to jump there), and **List...** (Shift+M) shows them all: click one
 to jump to it, edit its note, move it to the playhead or delete it. They're kept with the
@@ -91,7 +92,7 @@ you open it, and they follow the file when GifMaker renames or moves it (or when
 in Explorer). Timeline edit shows and adds markers on the chosen clip's video the same way.
 
 **Captions** turn a video's speech into text, on your computer (nothing is uploaded): click
-**Make captions** in the CAPTIONS row. It uses [Whisper](https://github.com/ggml-org/whisper.cpp),
+**Make captions** in the **Captions** tab. It uses [Whisper](https://github.com/ggml-org/whisper.cpp),
 which GifMaker fetches the first time with its speech model (Small, 466 MB, or Base, 142 MB
 and about twice as fast; with a graphics card, Medium, Large v3 Turbo or Large v3 are more
 accurate: Settings › Captions, where you can also set the language or let it detect it). To be quick it skips the parts with no speech, uses all the CPU's cores (at low
@@ -109,9 +110,10 @@ saves** to draw them into the picture of the GIFs and videos you save (Make GIF,
 and Timeline edit, where it's **Captions** on the Save bar); otherwise a saved video keeps
 the captions of its parts as captions you can show or hide.
 
-The speed box, **Sound** switch and volume slider on the play bar set the playback speed (the sound keeps its
-pitch) and volume; the second, smaller slider (**Boost**) makes quiet videos up to 4x louder (very loud parts may distort). **Delete...** (or the Delete key) deletes the open video, after
-asking, to the Recycle Bin, and opens the next one in the folder.
+The speed box, sound switch and volume slider on the play bar set the playback speed (the sound keeps its
+pitch) and volume; past 100% the slider makes quiet videos up to 4x louder (very loud parts may distort).
+The **More** menu at the top renames the open file, copies its path, or deletes it (**Delete...**, or
+the Delete key): after asking, to the Recycle Bin, and the next one in the folder opens.
 
 **Files** (top right, or F3) shows the videos in the current folder as thumbnails in a
 panel beside the player; click one to open it. The slider at the top of the panel (or
@@ -135,7 +137,7 @@ moves, and still find files moved or renamed in Explorer (by their size and date
 
 Pictures open too (JPG, PNG, BMP, WebP, TIFF, and camera RAW photos: CR2, NEF, ARW, DNG,
 RAF, ORF, RW2, PEF and others, shown from the full-size JPEG the camera keeps inside; a RAW
-photo can't be replaced, only saved as a copy): the timeline and video controls step aside,
+photo can't be replaced, only saved as a copy): the timeline and play bar step aside,
 the picture fills the window, and a **Picture** row underneath turns it (**⟲ Left** /
 **⟳ Right**, or Ctrl+Shift+R / Ctrl+R), mirrors it (**Flip**) or crops it (**Crop**: drag a box
 on the picture, drag its corners or move it, pick a shape like 1:1 or 16:9, then **✓ Done** or
@@ -232,7 +234,7 @@ the old and new names before changing anything, and **Undo last rename** puts th
 remembered, and the first time it follows your Windows setting.
 
 Double-click the video's name at the top (or press F2) to rename its file; Enter
-saves, Esc cancels, and your markers and sections stay put. **Close** closes the current video so you can start over, and **Show in folder after
+saves, Esc cancels, and your markers and sections stay put. **Show in folder after
 saving** opens Explorer on each file you save. Hover over any control for a hint.
 
 GIFs are made with ffmpeg's two-pass palette method, which gives much better colors than a
