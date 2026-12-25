@@ -2,8 +2,9 @@
 
 import os
 import tkinter as tk
+from unittest import mock
 
-from gifmaker import captions, markers
+from gifmaker import captions, files, markers
 from gifmaker.export_dialog import ExportDialog
 
 from .ui import AppTest
@@ -93,6 +94,15 @@ class SaveTest(AppTest):
         self.save(self.app.snap_btn, "x.png")
         info = self.probe(os.path.join(self.out, "x.png"))
         self.assertEqual((info.width, info.height), (320, 180))
+
+    def test_shows_what_was_saved(self):
+        self.app.show_folder.set(True)
+        with mock.patch.object(files, "reveal") as reveal:
+            self.save(self.app.snap_btn, "x.png")
+            reveal.assert_called_once_with([os.path.join(self.out, "x.png")])
+            self.clip("0:00.000", "0:00.500")
+            self.save(self.app.video_btn, "x.mp4")
+            reveal.assert_called_with([os.path.join(self.out, "x.mp4")])
 
     def test_copy_of_a_picture(self):
         self.open("b 1.png")

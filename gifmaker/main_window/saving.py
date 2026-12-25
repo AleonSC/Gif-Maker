@@ -85,7 +85,7 @@ class SavingMixin:
         else:
             self.status.set(f"Saved snapshot {dst}")
             if self.show_folder.get():
-                files.reveal(dst)
+                files.reveal([dst])
 
     # ----------------------------------------------------------- animation
     def make_gif(self):

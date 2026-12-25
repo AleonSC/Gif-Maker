@@ -281,3 +281,9 @@ On Windows with Python 3.10+ installed, run `build.bat`. The app ends up in
 pip install -r requirements.txt
 python run_gifmaker.py
 ```
+
+The tests open the real window and use it (the Windows build runs them too):
+
+```
+python -m unittest discover -t . -s tests
+```

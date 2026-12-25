@@ -2,13 +2,10 @@
 change one that's open). What's done to the files themselves is in file_actions.py."""
 
 import os
-import sys
-import threading
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from .. import files
 from .. import sort_keys
-from .. import ui_thread
 from ..file_actions import FileActions, as_list
 from .keys import TYPING_WIDGETS
 
@@ -38,86 +35,26 @@ class FilingMixin:
         entry, self.rename_entry = self.rename_entry, None
         if entry is None:
             return
-        name = entry.get().strip().rstrip(".")
+        name = entry.get()
         entry.destroy()
         self.root.focus_set()
-        if not keep or not self.video_path:
-            return
-        folder = os.path.dirname(os.path.abspath(self.video_path))
-        old = os.path.basename(self.video_path)
-        stem, ext = os.path.splitext(old)
-        if not name or name == stem:
-            return
-        if any(c in files.INVALID_NAME_CHARS or ord(c) < 32 for c in name):
-            messagebox.showerror("Can't rename", "A file name can't contain any of these: "
-                                 + " ".join(files.INVALID_NAME_CHARS))
-            return
-        if self.busy:
-            self.status.set("Wait for the save to finish (or cancel it) before renaming.")
-            return
-        new = name + ext
-        if os.path.exists(os.path.join(folder, new)) and \
-                os.path.normcase(new) != os.path.normcase(old):
-            messagebox.showerror("Can't rename", f"\u201c{new}\u201d already exists in this folder.")
-            return
-        key = os.path.normcase(os.path.abspath(self.video_path))
-        reopen = self._release(lambda path: os.path.normcase(os.path.abspath(path)) == key)
-        self._rename_when_free(folder, old, new, reopen, tries=15)
-
-    def _rename_when_free(self, folder, old, new, reopen, tries):
-        # The players take a moment to let go of the file, and Windows won't rename
-        # a file that's still open, so retry for a couple of seconds.
-        try:
-            files.rename_all(folder, [(old, new)])
-        except OSError as e:
-            if tries > 0 and not isinstance(e, FileExistsError):
-                self.root.after(150, lambda: self._rename_when_free(folder, old, new, reopen,
-                                                                    tries - 1))
-                return
-            reopen({})  # open it again under its old name
-            messagebox.showerror("Couldn't rename", str(e))
-            return
-        reopen({os.path.normcase(os.path.join(folder, old)): os.path.join(folder, new)})
-        if self.rename_window is not None:
-            self.rename_window.reload()
-        self.status.set(f"Renamed to {new}")
+        if keep and self.video_path:
+            self.actions.rename(self.video_path, name)
 
     def delete_file(self):
-        """Delete the open video (to the Recycle Bin on Windows) after asking."""
-        if not self.video_path:
-            return
-        if self.busy:
-            self.status.set("Wait for the save to finish (or cancel it) before deleting.")
-            return
-        path = self.video_path
-        message = f"Delete \u201c{os.path.basename(path)}\u201d?\n\n{files.where_it_goes()}"
-        if self.sections:
-            message += f"\n\nYour {len(self.sections)} section(s) will be lost too."
-        if not messagebox.askyesno("Delete file", message, icon="warning"):
-            return
-        after = self._neighbour(1) or self._neighbour(-1)
-        self.sections = []  # already confirmed, so don't ask again when opening the next one
-        self.clear_video()  # stops playback and everything else reading the file
-        self._delete_when_free(path, after, tries=15)
+        """Delete the open file (to the Recycle Bin on Windows) after asking, and open the
+        next one."""
+        if self.video_path:
+            after = self._file_after()
+            self.actions.delete(self.video_path, then=lambda: self._go_on_to(after))
 
-    def _delete_when_free(self, path, after, tries):
-        # ffmpeg processes reading the file take a moment to exit, and Windows won't
-        # delete a file that's still open, so retry for a couple of seconds.
-        try:
-            files.send_to_trash(path)
-        except OSError as e:
-            if tries > 0 and os.path.exists(path):
-                self.root.after(150, lambda: self._delete_when_free(path, after, tries - 1))
-                return
-            messagebox.showerror("Couldn't delete", f"{os.path.basename(path)} wasn't deleted:\n{e}")
-            return
-        self.listing = None  # it's gone: list the folder again (for the arrows and Files)
-        if after and os.path.exists(after):
-            self.open_video(after)
-        else:
-            self._update_nav()
-        recycled = " (it's in the Recycle Bin)" if sys.platform == "win32" else ""
-        self.status.set(f"Deleted {os.path.basename(path)}{recycled}.")
+    def _file_after(self):
+        """The file to show once the open one has gone from its folder."""
+        return self._neighbour(1) or self._neighbour(-1)
+
+    def _go_on_to(self, path):
+        if path and os.path.exists(path):
+            self.open_video(path)
 
     def reveal_current(self):
         """Open the open file's folder in Explorer with the file selected."""
@@ -127,7 +64,7 @@ class FilingMixin:
         if not os.path.exists(self.video_path):
             self.status.set(f"{os.path.basename(self.video_path)} isn't there any more.")
             return
-        files.reveal(self.video_path)
+        files.reveal([self.video_path])
 
     # ----------------------------------------------------------- sort keys
     def _sort_keys_changed(self, keys):
@@ -146,91 +83,31 @@ class FilingMixin:
 
     def sort_to(self, folder, key=""):
         """Move the open file into folder and open the next one in its own folder."""
-        if not self.video_path:
-            return
-        if self.busy:
-            self.status.set("Wait for the save to finish (or cancel it) before sorting.")
+        path = self.video_path
+        if not path:
             return
         if not os.path.isdir(folder):
             self.status.set(f"The folder for {sort_keys.label(key)} isn't there any more: "
                             f"{folder}. Change it in Sort keys.")
             return
-        path = self.video_path
-        if os.path.normcase(os.path.dirname(os.path.abspath(path))) == \
-                os.path.normcase(os.path.abspath(folder)):
-            self.status.set(f"It's already in {folder}.")
-            return
-        if self.sections and not messagebox.askyesno(
-                "Sort file", f"Moving it clears your {len(self.sections)} section(s). Move it anyway?"):
-            return
-        dst = files.free_name(folder, os.path.basename(path))
-        after = self._neighbour(1) or self._neighbour(-1)
-        self.sections = []  # already asked
-        self._release(lambda p: os.path.normcase(os.path.abspath(p)) ==
-                      os.path.normcase(os.path.abspath(path)))  # closes it here and in the grid
-        self._move(path, dst, after, f"Moved {os.path.basename(path)} to "
-                                     f"{os.path.basename(os.path.normpath(folder)) or folder}"
-                                     "  (Ctrl+Z puts it back).", undo=(path, dst))
+        after = self._file_after()
+
+        def moved(done):
+            if not done and not self.video_path:  # it's still here, so show it again
+                self._go_on_to(path)
+
+        # (The next one opens straight away, without waiting for a big file to be moved.)
+        self.actions.move_to(path, folder, meanwhile=lambda: self._go_on_to(after), then=moved)
 
     def undo_sort(self):
         """Put the last sorted file back where it was, and open it (several files, moved
         together in the library, are just put back)."""
-        if not self.last_sort:
-            return
-        if len(self.last_sort) > 1:
-            self.actions.undo_move()
-            return
-        if self.busy:
-            self.status.set("Wait for the save to finish (or cancel it) first.")
-            return
-        src, dst = self.last_sort[0]  # it went from src to dst
-        if not os.path.exists(dst):
-            self.last_sort = None
-            self.status.set(f"{os.path.basename(dst)} isn't in {os.path.dirname(dst)} any more.")
-            return
-        back = src if not os.path.lexists(src) else files.free_name(
-            os.path.dirname(src), os.path.basename(src))
-        self.last_sort = None
-        self._release(lambda p: os.path.normcase(os.path.abspath(p)) ==
-                      os.path.normcase(os.path.abspath(dst)))
-        self._move(dst, back, back, f"Put {os.path.basename(back)} back.", undo=None)
+        def put_back(done):
+            if len(done) == 1 and not self.busy:
+                self._go_on_to(done[0][1])
 
-    def _move(self, src, dst, after, done_text, undo):
-        """Move src to dst in the background (big files may be copied to another drive),
-        opening after straight away if it's another file, or once moved if it's dst."""
-        if after and after != dst and os.path.exists(after):
-            self.open_video(after)
-        else:
-            self._update_nav()
-        self.status.set(f"Moving {os.path.basename(src)}...")
-
-        def work():
-            try:
-                files.move_file(src, dst)
-                error = None
-            except OSError as e:
-                error = e
-            ui_thread.call(lambda: self._moved(src, dst, after, done_text, undo, error))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _moved(self, src, dst, after, done_text, undo, error):
-        self.listing = None  # list the folder again (for the arrows and Files)
-        if error:
-            messagebox.showerror("Couldn't move", f"{os.path.basename(src)} wasn't moved:\n{error}")
-            if not self.video_path and os.path.exists(src):
-                self.open_video(src)
-            else:
-                self._update_nav()
-            return
-        if undo:
-            self.last_sort = [undo]
-        if after == dst and not self.busy:
-            self.open_video(dst)
-        else:
-            self._update_nav()
-        if not self.status.get() or self.status.get().startswith("Moving "):
-            self.status.set(done_text)
+        one = self.last_sort and len(self.last_sort) == 1
+        self.actions.undo_move(then=put_back if one else None)
 
     # ------------------------------------------------- letting go of files
     def let_go(self, paths):

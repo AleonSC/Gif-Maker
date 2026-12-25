@@ -204,6 +204,31 @@ class OpenFileTest(FileTest):
         self.until(lambda: os.listdir(self.sorted), "moved")
         self.assertEqual(self.app.grid_window.tiles, [])
 
+    def test_delete_from_the_grid_player_too(self):
+        self.open("a 1.mp4")
+        self.app.open_grid()
+        self.until(lambda: len(self.app.grid_window.tiles) == 1, "added to the grid")
+        self.press("Delete")
+        self.until(lambda: self.open_name == "a 2.mp4", "opened the next")
+        self.assertEqual(self.app.grid_window.tiles, [])
+
+    def test_undo_when_its_gone(self):
+        self.open("a 1.mp4")
+        self.press("1")
+        self.until(lambda: self.app.last_sort, "moved")
+        os.remove(os.path.join(self.sorted, "a 1.mp4"))
+        self.press("Control-z")
+        self.assertIn("isn't", self.status)
+        self.assertEqual(self.open_name, "a 2.mp4")
+
+    def test_show_in_folder(self):
+        with mock.patch.object(files, "reveal") as reveal:
+            self.app.reveal_current()
+            self.assertIn("Open a video", self.status)
+            self.open("a 1.mp4")
+            self.press("Control-e")
+            reveal.assert_called_once_with([self.path("a 1.mp4")])
+
     def test_deleted_outside(self):
         self.open("a 1.mp4")
         os.remove(self.path("a 2.mp4"))

@@ -1,5 +1,6 @@
 """What the tests share: the app running on a folder of its own, with its dialogs answered."""
 
+import atexit
 import os
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import unittest
 from tkinter import filedialog, messagebox, simpledialog
 
 TEMP = tempfile.mkdtemp(prefix="gifmaker-tests-")
-unittest.addModuleCleanup(shutil.rmtree, TEMP, ignore_errors=True)
+atexit.register(shutil.rmtree, TEMP, ignore_errors=True)
 for name in ("APPDATA", "LOCALAPPDATA"):  # before GifMaker reads any settings
     os.environ[name] = os.path.join(TEMP, name)
 

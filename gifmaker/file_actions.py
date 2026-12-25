@@ -1,9 +1,10 @@
-"""What can be done to files from the library or its right-click menu: mark them seen or
-unseen, rename, move or copy them, show them in Explorer, copy their paths, delete them.
+"""What can be done to files, from the library, its right-click menu or the editor: mark them
+seen or unseen, rename, move or copy them, show them in Explorer, copy their paths, delete them.
 
 Each takes a file's path, or a list of them (but for rename). Anything reading a file (the
 editor, the library's preview, the grid player...) lets go of it first (app.let_go), and
-app.files_changed() is called afterwards so every list of the folder is refreshed.
+app.files_changed() is called afterwards so every list of the folder is refreshed. The editor
+opens the next file as well: then() is called for that once a file has been dealt with.
 """
 
 import os
@@ -99,7 +100,8 @@ class FileActions:
         messagebox.showerror(title, text, parent=self.app.root)
 
     # ------------------------------------------------------------ delete
-    def delete(self, paths, ask=True):
+    def delete(self, paths, ask=True, then=None):
+        """then() is called once they've gone (if any have)."""
         paths = self.usable(paths)
         if not paths:
             return
@@ -121,12 +123,12 @@ class FileActions:
             self.app.sections = []  # already confirmed
         self.app.let_go(paths)
         self.working = len(paths) > 1
-        self._delete_next(paths, 0, [], tries=15)
+        self._delete_next(paths, 0, [], 15, then)
 
-    def _delete_next(self, paths, i, failed, tries):
+    def _delete_next(self, paths, i, failed, tries, then):
         """Delete paths[i] and then the rest, one at a time so the window doesn't freeze."""
         if i == len(paths):
-            self._deleted(paths, failed)
+            self._deleted(paths, failed, then)
             return
         if len(paths) > 1:
             self._status(f"Deleting {i + 1} of {len(paths)}...")
@@ -135,20 +137,23 @@ class FileActions:
         except OSError as e:
             if os.path.exists(paths[i]):
                 if tries > 0:  # still being let go of
-                    self.app.root.after(150, lambda: self._delete_next(paths, i, failed, tries - 1))
+                    self.app.root.after(150, lambda: self._delete_next(
+                        paths, i, failed, tries - 1, then))
                     return
                 failed.append((paths[i], e))
         if len(paths) == 1:
-            self._deleted(paths, failed)
+            self._deleted(paths, failed, then)
         else:
-            self.app.root.after(1, lambda: self._delete_next(paths, i + 1, failed, tries=3))
+            self.app.root.after(1, lambda: self._delete_next(paths, i + 1, failed, 3, then))
 
-    def _deleted(self, paths, failed):
+    def _deleted(self, paths, failed, then):
         self.working = False
         kept = {path for path, _ in failed}
         gone = [p for p in paths if p not in kept]
         files.note_deleted(gone)
         self.app.files_changed()
+        if gone and then:
+            then()
         if gone:
             it = "it's" if len(gone) == 1 else "they're"
             recycled = f" ({it} in the Recycle Bin)" if sys.platform == "win32" else ""
@@ -195,7 +200,9 @@ class FileActions:
         theme.save_setting("quick_look_folder", folder)
         (self.copy_to if copy else self.move_to)(paths, folder)
 
-    def move_to(self, paths, folder):
+    def move_to(self, paths, folder, meanwhile=None, then=None):
+        """meanwhile() is called once nothing is reading them, as they start to be moved;
+        then([(from, to)]) afterwards, with the ones that were moved."""
         paths = self.usable(paths)
         if not paths:
             return
@@ -214,6 +221,8 @@ class FileActions:
                 return
             self.app.sections = []
         self.app.let_go(elsewhere)
+        if meanwhile:
+            meanwhile()
 
         def move(path):
             dst = files.free_name(folder, os.path.basename(path))
@@ -221,23 +230,27 @@ class FileActions:
             return dst
 
         self._each(elsewhere, "Moving", move, lambda done, failed: self._moved(
-            done, failed, os.path.basename(os.path.normpath(folder)) or folder))
+            done, failed, os.path.basename(os.path.normpath(folder)) or folder, then))
 
-    def _moved(self, done, failed, where):
+    def _moved(self, done, failed, where, then):
         files.note_moved(done)
         if done:
             self.app.last_sort = done  # Ctrl+Z puts them back
         self.app.files_changed()
-        if done:
+        status = self.app.status.get()
+        if done and (not status or status.startswith("Moving ")):  # nothing newer to say
             them = "it" if len(done) == 1 else "them"
             self._status(f"Moved {described([src for src, _ in done])} to {where}  "
                          f"(Ctrl+Z puts {them} back).")
         if failed:
             self._failed("Couldn't move", ("wasn't moved", "weren't moved"), failed,
                          len(done) + len(failed))
+        if then:
+            then(done)
 
-    def undo_move(self):
-        """Ctrl+Z: put the files that were last moved back where they were."""
+    def undo_move(self, then=None):
+        """Ctrl+Z: put the files that were last moved back where they were. then([(from, to)])
+        is called afterwards, with the ones that were put back."""
         if not self.app.last_sort or not self.usable([dst for _, dst in self.app.last_sort]):
             return
         was = {dst: src for src, dst in self.app.last_sort if os.path.exists(dst)}
@@ -250,11 +263,14 @@ class FileActions:
             files.move_file(path, back, note=False)
             return back
 
-        self._each(list(was), "Putting back", put_back, self._put_back)
+        self._each(list(was), "Putting back", put_back,
+                   lambda done, failed: self._put_back(done, failed, then))
 
-    def _put_back(self, done, failed):
+    def _put_back(self, done, failed, then):
         files.note_moved(done)
         self.app.files_changed()
+        if then:
+            then(done)
         if done:
             back = [dst for _, dst in done]
             self.app.library.put_back(back)
@@ -285,13 +301,11 @@ class FileActions:
     def rename(self, path, name, on_done=None):
         """Rename path to name (without the extension, which stays). on_done(new path)
         runs once it's renamed."""
-        if not self.usable(path):
-            return
         name = name.strip().rstrip(".")
         folder = os.path.dirname(os.path.abspath(path))
         old = os.path.basename(path)
         stem, ext = os.path.splitext(old)
-        if not name or name == stem:
+        if not name or name == stem or not self.usable(path):
             return
         if any(c in files.INVALID_NAME_CHARS or ord(c) < 32 for c in name):
             messagebox.showerror("Can't rename", "A file name can't contain any of these: "
@@ -307,6 +321,8 @@ class FileActions:
         self._rename_when_free(folder, old, new, reopen, on_done, tries=15)
 
     def _rename_when_free(self, folder, old, new, reopen, on_done, tries):
+        # The players take a moment to let go of the file, and Windows won't rename (or
+        # delete) one that's still open, so retry for a couple of seconds.
         try:
             files.rename_all(folder, [(old, new)])
         except OSError as e:

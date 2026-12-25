@@ -62,6 +62,9 @@ jobs:
           r = TkinterDnD.Tk(); r.drop_target_register(DND_FILES);
           print('tkdnd', r.tk.call('package', 'require', 'tkdnd')); r.destroy()"
 
+      - name: Test the window (opening, playing, sorting, saving...)
+        run: python -m unittest discover -v -t . -s tests
+
       - name: Build the app
         run: >
           python -m PyInstaller --noconfirm --onedir --windowed --name GifMaker
