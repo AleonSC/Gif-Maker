@@ -15,6 +15,7 @@ from . import screen_recorder as rec
 from . import theme
 from . import toolbar
 from . import ui_thread
+from . import windows
 from .player import Player
 from .timeline import Timeline
 from .tooltip import Tooltip
@@ -36,7 +37,7 @@ RESIZE_CURSOR = "size_nw_se" if sys.platform == "win32" else "bottom_right_corne
 class GridPlayer(tk.Toplevel):
     """Plays any number of videos (and shows pictures) side by side. Each panel can be
     dragged and resized freely, and a video loops its own section (set with its
-    green/red markers)."""
+    green/red handles)."""
 
     def __init__(self, app, video_types):
         super().__init__(app.root)
@@ -52,6 +53,7 @@ class GridPlayer(tk.Toplevel):
         self.title("Grid player")
         self.geometry("1200x800")
         self.minsize(520, 400)
+        windows.remember(self, "grid")
         theme.style_window(self)
 
         bar = ttk.Frame(self, padding=(10, 6))
@@ -95,7 +97,7 @@ class GridPlayer(tk.Toplevel):
         self.hint = tk.Label(self.area, bg=DARK, fg="#888", justify="center",
                              text="Add videos or pictures, or drag them in from Explorer.\n\n"
                                   "Drag a panel to move it, its corner to resize it; click a video "
-                                  "to play or pause it, and its green and red markers set its loop.")
+                                  "to play or pause it, and its green and red handles set the part it loops.")
         self.hint.place(relx=0.5, rely=0.5, anchor="center")
         self._enable_drop(self.area)
         self.protocol("WM_DELETE_WINDOW", self.close)

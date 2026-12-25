@@ -235,6 +235,107 @@ def run(report_path):
         finally:
             root.destroy()
 
+    def window_places():
+        # A window opens where it was, unless that's off the screens now.
+        import tkinter as tk
+        from . import theme, windows
+        root = tk.Tk()
+        try:
+            screen = windows.screen_at(root, 200, 200)
+            assert screen and screen[2] >= 640 and screen[3] >= 480, screen
+            assert windows.screen_at(root, -30000, 200) is None
+            saved = theme.load_setting(windows.SETTING, {})
+            got = []
+            for place in ([500, 400, 60, 70, False], [500, 400, -30000, 70, False]):
+                theme.save_setting(windows.SETTING, {"selftest": place})
+                window = tk.Toplevel(root)
+                window.geometry("300x200")
+                windows.remember(window, "selftest")
+                root.after(600, root.quit)
+                root.mainloop()
+                got.append((window.winfo_width(), window.winfo_height(), window.winfo_x()))
+                window.destroy()
+            if sys.platform == "win32":  # maximized: so again, and back to its size after
+                theme.save_setting(windows.SETTING, {"selftest": [500, 400, 60, 70, True]})
+                window = tk.Toplevel(root)
+                windows.remember(window, "selftest")
+                root.after(600, root.quit)
+                root.mainloop()
+                assert window.state() == "zoomed", window.state()
+                window.state("normal")
+                root.after(600, root.quit)
+                root.mainloop()
+                now = theme.load_setting(windows.SETTING, {})["selftest"]
+                assert now == [500, 400, 60, 70, False], now
+                window.destroy()
+            theme.save_setting(windows.SETTING, saved)
+            assert got[0][:2] == (500, 400) and got[0][2] >= 60, got
+            assert got[1][:2] == (500, 400) and got[1][2] > -1000, got
+            return f"screen {screen}, windows {got}"
+        finally:
+            root.destroy()
+
+    def library():
+        # The whole app: several files selected, moved to a subfolder together and put back.
+        import tkinter as tk
+        from tkinter import messagebox
+        from . import seen, theme
+        from .app import GifMakerApp
+        folder = os.path.realpath(tempfile.mkdtemp())
+        sub = os.path.join(folder, "Sorted")
+        os.mkdir(sub)
+        names = [f"picture {n}.png" for n in (1, 2, 3, 10)]
+        for n, name in enumerate(names):
+            subprocess.run([exe, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                            f"testsrc2=size=64x{48 + 2 * n}", "-frames:v", "1",
+                            os.path.join(folder, name)], check=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        before = theme.load_setting("library_folder", ""), theme.load_setting("recent_folders", [])
+        root = tk.Tk()
+        errors = []
+        root.report_callback_exception = lambda *e: errors.append("".join(
+            traceback.format_exception(*e)[-3:]))
+        say, messagebox.showerror = messagebox.showerror, lambda *a, **k: errors.append(str(a))
+        try:
+            theme.apply(root, True)
+            app = GifMakerApp(root, exe)
+
+            def until(done, what):
+                for _ in range(100):
+                    root.after(100, root.quit)
+                    root.mainloop()
+                    if done():
+                        return
+                raise AssertionError(f"never {what}: {app.status.get()} {errors}")
+
+            app.show_library(folder)
+            lib, grid = app.library, app.library.browser
+            until(lambda: len(lib.paths) == 4, "listed")
+            assert [os.path.basename(p) for p in lib.paths] == names, lib.paths
+            assert lib.folder_row.folders == [sub], lib.folder_row.folders
+            grid._pick(lib.paths[0])
+            grid._pick(lib.paths[2], 0x1)  # Shift: up to there
+            grid._pick(lib.paths[1], 0x4)  # Ctrl: but not that one
+            chosen = lib.selection()
+            assert [os.path.basename(p) for p in chosen] == [names[0], names[2]], chosen
+            app.actions.mark(chosen, seen.SEEN)
+            app.actions.move_to(chosen, sub)
+            until(lambda: len(lib.paths) == 2, "moved")
+            assert sorted(os.listdir(sub)) == [names[0], names[2]], os.listdir(sub)
+            assert seen.is_seen(os.path.join(sub, names[0]))
+            app.actions.undo_move()
+            until(lambda: len(lib.paths) == 4 and not os.listdir(sub), "put back")
+            assert [seen.is_seen(p) for p in lib.paths] == [True, False, True, False]
+            app.open_shortcuts()
+            until(lambda: app.shortcuts_window.winfo_ismapped(), "listed the shortcuts")
+            assert not errors, errors
+            return "selected, moved and put back 2 of 4"
+        finally:
+            messagebox.showerror = say
+            app.close()
+            theme.save_setting("library_folder", before[0])
+            theme.save_setting("recent_folders", before[1])
+
     def link_download():
         # yt-dlp fetched as on first use, then a download from a local web link,
         # joined with the bundled ffmpeg (real sites can't be relied on in a build).
@@ -403,6 +504,8 @@ def run(report_path):
     check("dark mode", dark_mode)
     check("accent button", accent_button)
     check("hover hints", hover_hints)
+    check("window places", window_places)
+    check("library", library)
     check("download from a link", link_download)
     check("screen recording", screen_recording)
     with open(report_path, "w", encoding="utf-8") as f:

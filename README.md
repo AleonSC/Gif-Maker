@@ -3,15 +3,22 @@
 A small Windows desktop app for turning a section of a video into a GIF.
 
 **The library** is the home screen: the videos and pictures in a folder as a grid. Filter
-them by **Unseen / Seen / Unmarked** and **Videos / Pictures**, search by name, and sort by
+them by **Unseen / Seen** and **Videos / Pictures**, search by name, and sort by
 name, date or size. Click a file to see it (videos play silently) with its actions beside
 it; double-click or Enter opens it in the editor, and **‹ Library** (or Esc) comes back.
 The open file stays as you left it (clip, sections and all): open it again to carry on.
 Arrow keys move through the files, **S** / **U** mark them seen or unseen (in the Unseen
 list, marking one moves on to the next), a sort key moves the file to its folder (Ctrl+Z
-puts it back), F2 renames and Del deletes. On the left: **Recent folders** (or drag a folder
-onto the window), **Sort into** (your sort-key folders) and **Tools**: Download link, Record
-screen, Slideshow, Grid player, Timeline edit and Rename files.
+puts it back), F2 renames and Del deletes. **Select several files** with Ctrl+click,
+Shift+click or Ctrl+A, and marking, moving, copying and deleting work on all of them at once.
+The folder's **subfolders** are above the files: click one to go in, and Backspace (or the
+path at the top) to come back out. On the left: **Recent folders** (or drag a folder
+onto the window), **Sort into** (your sort-key folders) and **Tools**: Slideshow, Download
+link, Record screen, Grid player, Timeline edit and Rename files. The editor has them too, in
+its **Tools** menu (Slideshow has its own beside it).
+
+**?** (top right, or the `?` key) lists every keyboard shortcut. GifMaker's windows open where
+you left them, and as big as they were.
 
 **Graphics card:** with an NVIDIA card, saved videos (Save video, Timeline edit) and screen
 recordings are encoded on it (NVENC): much quicker, and lighter on the CPU. Heavy videos (4K,
@@ -41,13 +48,13 @@ result and Save below them.
    preview (without moving there); click it to jump exactly there. Scroll over the strip
    to load more frames on either side (up to 100 more in all), and Ctrl+scroll to space
    them 1 frame, 5 frames, 1 second or 5 seconds apart.
-3. Set the clip by dragging the green (start) and red (end) markers on the timeline, with
+3. Set the clip by dragging the green (start) and red (end) handles on the timeline, with
    the **[** and **]** buttons on the play bar (or the `[` and `]` keys), which also work
    while the video plays, or by typing times like `12.5` or `1:02.25` into **Start** and
    **End** (Enter jumps there). The **Go** buttons beside them (or `Home` and `End`) move
-   the playhead to the start or end marker. **+ Section** on the play bar keeps the clip as a video
+   the playhead to the clip's start or end. **+ Section** on the play bar keeps the clip as a video
    section (see below).
-4. Click **Play clip** to loop just that section. You can drag the markers while it loops
+4. Click **Play clip** to loop just that part. You can drag its start and end while it loops
    to fine-tune it.
 5. Click **Make GIF...** (right end of the play bar). Animations can be up to 30 seconds
    long (after the speed change; a boomerang counts twice).
@@ -76,10 +83,10 @@ downloaded.
 **Snapshot...** saves the frame you're looking at as a full-resolution PNG or JPEG,
 with the same preview window for rotating and cropping first.
 
-**Save video...** saves the section between the markers as a new MP4 (with its sound),
-cut exactly at the markers, after the same rotate/crop preview. To keep several parts of
-a video, set the markers and click **+ Section** for each part: the sections appear in
-the orange strip under the timeline (click one to change it with the markers, then
+**Save video...** saves the clip as a new MP4 (with its sound),
+cut exactly at its start and end, after the same rotate/crop preview. To keep several parts of
+a video, set the clip and click **+ Section** for each part: the sections appear in
+the orange strip under the timeline (click one to change its start and end, then
 **✓ Done**; the **Sections** tab at the bottom removes one, or all of them), and **Save video...** joins them in time order and cuts out the rest, or
 saves each section as its own numbered video.
 
@@ -130,8 +137,9 @@ file beside it (videos play silently): Open, Rename (F2), Move or Copy to a fold
 straight to one of your sort-key folders), Show in folder, Copy path, and Delete (Del).
 Clicking anywhere else or Esc closes it.
 
-**Seen / unseen:** the same menu marks a file **seen** (S, green) or **unseen** (U, red), or
-clears the mark; the Files panel shows it as a coloured frame and name. Marks are kept
+**Seen / unseen:** every file starts unseen; the same menu marks it **seen** (S), shown as a
+green frame and name, or unseen again (U). With **Mark seen on click** ticked, the library marks
+each file you click on (but not the ones you marked unseen yourself). Marks are kept
 between sessions (in %APPDATA%\GifMaker\seen.json), follow files GifMaker renames or
 moves, and still find files moved or renamed in Explorer (by their size and date).
 
@@ -187,10 +195,10 @@ Explorer load into the GifMaker that's already open instead of starting another.
 scales to fit. **⛶** next to the time (or F11, or double-clicking the video) shows the video
 fullscreen with the timeline and play bar underneath; Esc goes back.
 
-**Grid player** (top right) opens a window for playing several videos (and showing pictures) at once. Add them
+**Grid player** (in Tools) opens a window for playing several videos (and showing pictures) at once. Add them
 with **Add...** or by dragging them in from Explorer; drag a video to move it, drag
 its corner to resize it (the picture re-sharpens to the new size), click it to play or
-pause, and use its green and red markers to loop part of it. **Save layout...** remembers where the panels are and how big (not what's in them,
+pause, and use its green and red handles to loop part of it. **Save layout...** remembers where the panels are and how big (not what's in them,
 and as a share of the window, so it fits any window size); pick it from **Layout** to put
 the panels back in those spots, and videos you add after that fill its empty spots.
 **Snap to other panels** makes edges snap together (side by side, or lined up) when you drag
@@ -202,11 +210,11 @@ MP4, with the sound the panels play; click it again (it shows the time) to stop.
 the frame rate, mouse and folder from Settings › Recording. Keep the window where it is and
 uncovered while recording; afterwards GifMaker offers to open the video.
 
-**Timeline edit** (top right) joins parts of several videos and pictures into one video.
+**Timeline edit** (in Tools) joins parts of several videos and pictures into one video.
 Add them with **Add...**, by dragging them in, or with **Add open video** (the video in the
-main window, trimmed to its markers, or one clip per section). The clips sit on a track at
+main window, trimmed to its clip, or one clip per section). The clips sit on a track at
 the bottom and play left to right: drag one to move it (or use **◀ ▶**), click one to trim it
-with the green and red markers (or **[** and **]**), and pick how long each picture shows.
+with the green and red handles (or **[** and **]**), and pick how long each picture shows.
 **Duplicate** lets you use another part of the same video, **Sound** keeps or mutes a clip's
 sound, and **Play all** previews the whole thing. Drag along the strip at the top of the
 track to skim through the whole edit; let go and it plays on from there, clip after clip.
@@ -215,7 +223,7 @@ track to skim through the whole edit; let go and it plays on from there, clip af
 and frame rate you pick (clips of another shape get black bars, not stretched) and can open
 it in GifMaker straight away, ready to make GIFs from.
 
-**Rename files** (top right) renames everything in a folder with a numbered pattern,
+**Rename files** (in Tools) renames everything in a folder with a numbered pattern,
 like `1, 2, 3` or `videogames-1, videogames-2` (with optional zero-padding), in name, date,
 size or **colour** order. Colour order first splits the pictures and videos into colour and black-and-white: it
 judges only the lit subject (dark backgrounds don't count), so a coloured figure on a black
@@ -234,7 +242,7 @@ the old and new names before changing anything, and **Undo last rename** puts th
 remembered, and the first time it follows your Windows setting.
 
 Double-click the video's name at the top (or press F2) to rename its file; Enter
-saves, Esc cancels, and your markers and sections stay put. **Show in folder after
+saves, Esc cancels, and your clip and sections stay put. **Show in folder after
 saving** opens Explorer on each file you save. Hover over any control for a hint.
 
 GIFs are made with ffmpeg's two-pass palette method, which gives much better colors than a

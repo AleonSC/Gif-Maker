@@ -1,4 +1,4 @@
-"""A seek bar with a playhead and draggable start/end loop markers."""
+"""A seek bar with a playhead and draggable handles for the clip's start and end."""
 
 import tkinter as tk
 
@@ -6,7 +6,7 @@ from . import theme
 from .ffmpeg_tools import format_time
 from .tooltip import hint_window
 
-MARGIN = 12  # pixels left/right of the track, so the markers can be grabbed at the ends
+MARGIN = 12  # pixels left/right of the track, so the handles can be grabbed at the ends
 GRAB = 8  # how close (pixels) the mouse must be to grab a marker
 # The track, range and playhead colours come from the theme (light or dark).
 COLORS = {
@@ -24,7 +24,7 @@ SHIFT = 0x1  # Tk's event.state bit for the Shift key
 
 
 class Timeline(tk.Canvas):
-    """Click or drag anywhere to seek; drag the green/red markers to set the loop.
+    """Click or drag anywhere to seek; drag the green/red handles to set the clip.
 
     Saved sections are drawn in a strip underneath; clicking one selects it.
 

@@ -38,6 +38,7 @@ CYCLE_AFTER_MS = 300  # resting on a thumbnail this long starts cycling its fram
 CYCLE_FRAMES = 8  # frames shown, evenly spread through the video
 CYCLE_MS = 450  # how long each shows
 CYCLE_CACHE = 24  # videos whose frames are kept for hovering again
+SHIFT, CTRL = 0x1, 0x4  # Tk's event.state bits
 
 
 def _thumb_dir():
@@ -78,10 +79,14 @@ def _ratio(scale):
 
 class FileBrowser(ttk.Frame):
     """on_open(path) is called when a thumbnail is clicked; on_close() by ✕;
-    on_look(path, x, y), if given, when one is right-clicked (x, y: the mouse on screen)."""
+    on_look(path, x, y), if given, when one is right-clicked (x, y: the mouse on screen).
+
+    With several=True, more than one can be chosen (Ctrl, Shift, Ctrl+A), as in Explorer:
+    chosen is the set of them, and current the one clicked last. on_open is then called for
+    every click, also when that's on the current one."""
 
     def __init__(self, master, ffmpeg, on_open, on_close, on_look=None, on_activate=None,
-                 head=True, empty_text=""):
+                 head=True, empty_text="", several=False):
         super().__init__(master, padding=(6, 0, 0, 0) if head else 0)
         self.ffmpeg, self.on_open, self.on_close = ffmpeg, on_open, on_close
         self.on_look = on_look
@@ -95,6 +100,9 @@ class FileBrowser(ttk.Frame):
         self.paths = []
         self.index = {}  # path -> its place in paths
         self.current = None
+        self.several = several
+        self.chosen = set()  # the paths marked (just the current one, unless several)
+        self.anchor = None  # where a Shift selection starts from
         self.pngs = collections.OrderedDict()  # key -> PNG bytes at BASE size (newest last)
         self.images = collections.OrderedDict()  # path -> PhotoImage at the current size
         self.smooth_done = set()  # paths whose image is the smooth one (not a quick scale)
@@ -151,9 +159,14 @@ class FileBrowser(ttk.Frame):
         self.canvas.bind("<Double-Button-1>", self._double_click)
         for key, (dx, rows) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1),
                                 "Down": (0, 1), "Prior": (0, -4), "Next": (0, 4)}.items():
-            self.canvas.bind(f"<{key}>", lambda e, d=dx, r=rows: self._arrow(d, r))
-        self.canvas.bind("<Home>", lambda e: self._select_index(0))
-        self.canvas.bind("<End>", lambda e: self._select_index(len(self.paths) - 1))
+            self.canvas.bind(f"<{key}>", lambda e, d=dx, r=rows: self._arrow(d, r, e.state))
+        self.canvas.bind("<Home>", lambda e: self._select_index(0, e.state))
+        self.canvas.bind("<End>", lambda e: self._select_index(len(self.paths) - 1, e.state))
+        if self.several:
+            for key in ("<Control-a>", "<Control-A>"):  # (A: with Caps Lock on)
+                self.canvas.bind(key, lambda e: self.choose_all())
+            self.canvas.bind("<Escape>", lambda e: self._pick(self.current)
+                             if len(self.chosen) > 1 else None)
         self.canvas.bind("<Return>", lambda e: self._activate(self.current))
         self.canvas.bind("<Motion>", self._hover)
         self.canvas.bind("<Leave>", lambda e: (self.canvas.delete("hover"),
@@ -178,13 +191,19 @@ class FileBrowser(ttk.Frame):
             self.index = {p: i for i, p in enumerate(self.paths)}
             for p in [p for p in self.images if p not in self.index]:
                 del self.images[p]
+        if current in self.chosen:
+            self.chosen = {p for p in self.chosen if p in self.index}
+        else:
+            self.chosen = {current} if current else set()
+            self.anchor = current
+        if changed:
             self._layout()
         else:
             self._mark_current()
         self._scroll_to_current()
 
     def redraw(self, path):
-        """Draw path's cell again (e.g. its seen / unseen mark changed)."""
+        """Draw path's cell again (e.g. it was marked as seen)."""
         i = self.index.get(path)
         if i is not None and i in self.drawn:
             self.canvas.delete(f"i{i}")
@@ -375,11 +394,11 @@ class FileBrowser(ttk.Frame):
         _, _, w, h, _ = self.grid
         tag = f"i{i}"
         c.create_rectangle(x, y, x + w, y + h, fill=colors["lane"], width=0, tags=(tag, "box"))
-        mark = seen.COLORS.get(seen.get(path))
+        mark = seen.COLOR if seen.is_seen(path) else None
         name = c.create_text(x + w // 2, y + h + 3, text=self._fit_name(os.path.basename(path), w),
                              anchor="n", font=self.name_font,
                              fill="white" if mark else colors["fg"], tags=(tag, "name"))
-        if mark:  # seen (green) / unseen (red): a frame round it and behind its name
+        if mark:  # a frame round it, and the same colour behind its name
             nx0, ny0, nx1, ny1 = c.bbox(name)
             c.create_rectangle(x, ny0 - 1, x + w, ny1, fill=mark, width=0, tags=(tag, "mark"))
             c.tag_raise(name)
@@ -404,7 +423,7 @@ class FileBrowser(ttk.Frame):
         self.canvas.delete(f"i{i}&&img")
         self.canvas.create_image(x + w // 2, y + h // 2, image=self.images[path],
                                  tags=(f"i{i}", "img"))
-        self.canvas.tag_raise(f"i{i}&&frame")  # the seen / unseen frame over the picture
+        self.canvas.tag_raise(f"i{i}&&frame")  # the seen frame over the picture
         self.images.move_to_end(path)
 
     def _fit_name(self, name, width):
@@ -425,12 +444,12 @@ class FileBrowser(ttk.Frame):
     def _mark_current(self):
         c = self.canvas
         c.delete("marked")
-        i = self.index.get(self.current)
-        if i is not None:
-            x, y = self._cell_xy(i)
-            w, h, label = self._metrics()
-            c.create_rectangle(x - 3, y - 3, x + w + 3, y + h + label, outline=theme.colors["select"],
-                               width=3, tags="marked")
+        w, h, label = self._metrics()
+        for i in self.drawn:
+            if self.paths[i] in self.chosen:
+                x, y = self._cell_xy(i)
+                c.create_rectangle(x - 3, y - 3, x + w + 3, y + h + label,
+                                   outline=theme.colors["select"], width=3, tags="marked")
 
     def _scroll_to_current(self):
         i = self.index.get(self.current)
@@ -485,10 +504,41 @@ class FileBrowser(ttk.Frame):
     def _click(self, event):
         self.canvas.focus_set()  # for the arrow keys
         hit = self._cell_at(event)
-        if hit and hit[0] != self.current:
-            self.on_open(hit[0])
+        if hit:
+            self._pick(hit[0], event.state)
+
+    def _pick(self, path, state=0):
+        """path was clicked (or arrowed to). With several, Shift takes in all the files up
+        to it, and Ctrl adds it to the ones chosen, or takes it out."""
+        before = self.chosen
+        if self.several and state & SHIFT and self.anchor in self.index:
+            first, last = sorted((self.index[self.anchor], self.index[path]))
+            self.chosen = set(self.paths[first:last + 1])
+        elif self.several and state & CTRL and self.chosen != {path}:
+            self.anchor = path
+            if path in self.chosen:
+                self.chosen = self.chosen - {path}
+                at = self.index[path]  # (another one is the current one, then)
+                path = self.current if path != self.current else \
+                    min(self.chosen, key=lambda p: abs(self.index[p] - at))
+            else:
+                self.chosen = self.chosen | {path}
+        else:
+            self.chosen, self.anchor = {path}, path
+        if self.several or path != self.current or self.chosen != before:
+            self.on_open(path)
+        return "break"
+
+    def choose_all(self):
+        if self.paths:
+            self.chosen = set(self.paths)
+            self.on_open(self.current or self.paths[0])
+        return "break"
 
     def _double_click(self, event):
+        if self.several and event.state & (SHIFT | CTRL):  # two quick clicks, choosing
+            self._click(event)
+            return
         hit = self._cell_at(event)
         if hit:
             self._activate(hit[0])
@@ -498,19 +548,18 @@ class FileBrowser(ttk.Frame):
             self.on_activate(path)
         return "break"
 
-    def _select_index(self, i):
+    def _select_index(self, i, state=0):
         if self.paths:
             i = min(max(0, i), len(self.paths) - 1)
-            if self.paths[i] != self.current:
-                self.on_open(self.paths[i])
+            self._pick(self.paths[i], state & SHIFT)
         return "break"
 
-    def _arrow(self, dx, rows):
+    def _arrow(self, dx, rows, state=0):
         """Arrow keys: the next file across or the one above / below."""
         i = self.index.get(self.current)
         if i is None:
             return self._select_index(0)
-        return self._select_index(i + dx + rows * self.grid[0])
+        return self._select_index(i + dx + rows * self.grid[0], state)
 
     def _right_click(self, event):
         hit = self._cell_at(event)

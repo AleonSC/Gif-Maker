@@ -1,4 +1,7 @@
-"""Seen / unseen marks on files, kept between sessions.
+"""Which files have been seen, kept between sessions.
+
+A file is seen or it isn't: one that was never marked is as unseen as one marked UNSEEN.
+UNSEEN is only kept so that "Mark seen on click" leaves the file alone.
 
 Saved in %APPDATA%\\GifMaker\\seen.json by the file's path, along with its size and
 modified time. GifMaker's own renames and moves carry the mark along; if a file
@@ -11,8 +14,8 @@ import os
 import threading
 
 SEEN, UNSEEN = "seen", "unseen"
-COLORS = {SEEN: "#2ea44f", UNSEEN: "#d73a3a"}
-DARKER = {SEEN: "#1a7f37", UNSEEN: "#b42323"}  # for text on light backgrounds
+COLOR = "#2ea44f"  # of a seen file's frame and name
+DARKER = "#1a7f37"  # the same, for text on light backgrounds
 
 _marks = None  # {normcased path: [state, size, mtime_ns]}
 _by_stamp = None  # {(size, mtime_ns): normcased path}
@@ -53,7 +56,7 @@ def _load():
         with open(_path(), encoding="utf-8") as f:
             data = json.load(f)
         for key, value in data.items():
-            if isinstance(value, list) and len(value) == 3 and value[0] in COLORS:
+            if isinstance(value, list) and len(value) == 3 and value[0] in (SEEN, UNSEEN):
                 _marks[key] = value
     except (OSError, ValueError, AttributeError):
         pass
@@ -98,31 +101,36 @@ def get(path, look_further=True):
     return None
 
 
-@_locked
+def is_seen(path, look_further=True):
+    return get(path, look_further) == SEEN
+
+
 def mark(path, state):
     """Mark path SEEN or UNSEEN, or clear its mark (None)."""
+    mark_all([path], state)
+
+
+@_locked
+def mark_all(paths, state):
+    """mark() for each path, saving once."""
     _load()
-    key = _key(path)
-    old = _marks.pop(key, None)
-    if old:
-        _by_stamp.pop((old[1], old[2]), None)
-    if state in COLORS:
-        stamp = _stamp(path)
-        _marks[key] = [state, *(stamp or (0, 0))]
-        if stamp:
-            _by_stamp[stamp] = key
+    for path in paths:
+        key = _key(path)
+        old = _marks.pop(key, None)
+        if old:
+            _by_stamp.pop((old[1], old[2]), None)
+        if state:
+            stamp = _stamp(path)
+            _marks[key] = [state, *(stamp or (0, 0))]
+            if stamp:
+                _by_stamp[stamp] = key
     _save()
 
 
 @_locked
-def moved(src, dst):
-    """src is now at dst (renamed or moved): it keeps its mark."""
-    moved_all([(src, dst)])
-
-
 @_locked
 def moved_all(pairs):
-    """moved() for each (src, dst), saving once."""
+    """Each (src, dst): src is now at dst (renamed or moved), and keeps its mark."""
     _load()
     records = [(_marks.pop(_key(src), None), dst) for src, dst in pairs]
     changed = False
@@ -136,8 +144,9 @@ def moved_all(pairs):
 
 
 @_locked
-def forget(path):
-    """path was deleted."""
+def forget_all(paths):
+    """These files were deleted."""
     _load()
-    if _key(path) in _marks:
-        mark(path, None)
+    marked = [p for p in paths if _key(p) in _marks]
+    if marked:
+        mark_all(marked, None)
